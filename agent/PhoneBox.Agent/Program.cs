@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using PhoneBox.Agent;
 
+EnvConfig.Load();
 var endpoint = AgentEndpoint.FromArgs(args);
 var Port = endpoint.Port;
 string[] SameOrigins = [$"http://127.0.0.1:{Port}", $"http://localhost:{Port}"];
@@ -42,12 +43,15 @@ var configDir = Path.GetDirectoryName(configPath) ?? AppPaths.ConfigDir;
 AppPaths.RestrictConfig(configPath);
 var configStore = new ConfigStore(configPath);
 configStore.PersistGenerated(); // keep the Wi-Fi token stable across restarts
+var remoteToken = EnvConfig.EnsureRemoteToken(configStore);
 var lanCfg = configStore.Get().Lan;
+var effectiveLanPort = EnvConfig.GetInt("PHONEBOX_WIRELESS_PORT") ?? lanCfg.Port;
+var wirelessWanted = lanCfg.Enabled || !string.IsNullOrWhiteSpace(EnvConfig.Get("PHONEBOX_REMOTE_TOKEN")) || !string.IsNullOrWhiteSpace(EnvConfig.Get("PHONEBOX_TAILSCALE_IP"));
 // a port Windows reserves or another program holds would stop the whole agent when it starts listening: Wi-Fi stays off
 // instead, and Settings says why (/api/lan "portProblem")
-var lanPortProblem = lanCfg.Enabled && lanCfg.Port != Port ? Lan.PortProblem(lanCfg.Port) : null;
-var lanCert = lanCfg.Enabled && lanCfg.Port != Port && lanPortProblem is null ? Lan.Certificate(configDir) : null;
-var activeLanPort = lanCert is not null ? lanCfg.Port : (int?)null;
+var lanPortProblem = wirelessWanted && effectiveLanPort != Port ? Lan.PortProblem(effectiveLanPort) : null;
+var lanCert = wirelessWanted && effectiveLanPort != Port && lanPortProblem is null ? Lan.Certificate(configDir) : null;
+var activeLanPort = lanCert is not null ? effectiveLanPort : (int?)null;
 // USB uses the same certificate as Wi-Fi; the agent hands its fingerprint to the app over adb (see UsbLink.cs)
 var usbCert = lanCert ?? Lan.Certificate(configDir);
 var usb = new UsbLink(UsbLink.FreeLoopbackPort(), Lan.Fingerprint(usbCert));
@@ -66,7 +70,7 @@ builder.WebHost.ConfigureKestrel(k =>
     // USB: the end of the phone's adb reverse tunnel, on a port of its own, over TLS the app pins, with the app's key
     k.Listen(IPAddress.Loopback, usb.Port, l => l.UseHttps(usbCert));
     // Wi-Fi / Tailscale: HTTPS with a pinned self-signed certificate, token required (see Lan.cs).
-    if (lanCert is not null) k.Listen(IPAddress.Any, lanCfg.Port, l => l.UseHttps(lanCert));
+    if (lanCert is not null) k.Listen(IPAddress.Any, effectiveLanPort, l => l.UseHttps(lanCert));
 });
 builder.Logging.ClearProviders();
 builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
@@ -118,6 +122,14 @@ if (OperatingSystem.IsMacOS())
 #endif
 builder.Services.AddSingleton<CommandRunner>();
 builder.Services.AddSingleton<ApprovalStore>();
+builder.Services.AddSingleton<RemoteAuditLogger>();
+builder.Services.AddSingleton<RemoteCommandService>();
+builder.Services.AddSingleton<RemoteAiService>();
+builder.Services.AddSingleton<RemoteDesktopService>();
+AddMonitor<KeepAwakeService>(builder.Services);
+builder.Services.AddSingleton<RemoteSocketHandler>();
+builder.Services.AddHostedService<RemoteRelayClient>();
+builder.Services.AddHostedService<TailscaleWatchdogService>();
 builder.Services.AddSingleton<HomeAssistant>();
 builder.Services.AddSingleton<AppConsole>();
 builder.Services.AddSingleton<Dictation>();
@@ -284,6 +296,83 @@ app.UseRouting();
 app.Use(gate.InvokeAsync);
 
 app.Map("/api/trackpad", TrackpadHandler.HandleEndpoint);
+app.Map("/api/remote", (HttpContext ctx, RemoteSocketHandler remote) => remote.HandleWebSocketEndpointAsync(ctx));
+
+// Local-only remote status, pairing secret (same-origin settings page only), phone control & audit log
+app.MapGet("/api/remote/status", (RemoteSocketHandler remote, RemoteAuditLogger audit, KeepAwakeService keepAwake, IEnumerable<IHostedService> hosted) =>
+{
+    var relay = hosted.OfType<RemoteRelayClient>().FirstOrDefault();
+    var tsWatchdog = hosted.OfType<TailscaleWatchdogService>().FirstOrDefault();
+    return Results.Json(new
+    {
+        listeningPort = activeLanPort,
+        fingerprint = Lan.Fingerprint(usbCert),
+        tailscaleIps = Lan.TailscaleAddresses(),
+        tailscaleState = tsWatchdog?.CurrentState ?? "unknown",
+        hosts = Lan.Addresses(),
+        relayUrlConfigured = !string.IsNullOrWhiteSpace(EnvConfig.Get("PHONEBOX_RELAY_URL")),
+        relayStatus = relay?.Status ?? "disabled",
+        keepAwake = keepAwake.IsDesired(),
+        envFile = EnvConfig.ActiveEnvFilePath ?? EnvConfig.DefaultUserEnvPath,
+        auditLogPath = audit.LogPath,
+        clients = remote.ActiveClients(),
+        phoneApps = remote.LastPhoneApps(),
+        hasScreenFrame = remote.LastScreenFrame() is not null,
+        audit = audit.Recent(35),
+    });
+});
+app.MapGet("/api/remote/pairing", (HttpRequest req, ConfigStore cfg) =>
+{
+    var desktopSettingsFetch = req.HttpContext.Connection.LocalPort == Port
+        && req.Headers["Sec-Fetch-Site"] == "same-origin"
+        && req.Headers["Sec-Fetch-Mode"] == "cors"
+        && req.Headers["Sec-Fetch-Dest"] == "empty";
+    if (!desktopSettingsFetch) return Results.StatusCode(StatusCodes.Status403Forbidden);
+    var tok = EnvConfig.Get("PHONEBOX_REMOTE_TOKEN") ?? cfg.Get().Lan.Token ?? remoteToken;
+    var relayUrl = EnvConfig.Get("PHONEBOX_RELAY_URL");
+    var relayRoom = EnvConfig.Get("PHONEBOX_RELAY_ROOM") ?? Environment.MachineName;
+    return Results.Json(new
+    {
+        pc = Environment.MachineName,
+        port = activeLanPort ?? effectiveLanPort,
+        fingerprint = Lan.Fingerprint(usbCert),
+        token = tok,
+        tailscaleIps = Lan.TailscaleAddresses(),
+        hosts = Lan.Addresses(),
+        relayUrl,
+        relayRoom,
+    });
+});
+app.MapPost("/api/remote/phone-action", async (HttpRequest req, RemoteSocketHandler remote, CancellationToken ct) =>
+{
+    JsonObject? body;
+    try { body = await req.ReadFromJsonAsync<JsonObject>(cancellationToken: ct); }
+    catch { return Results.BadRequest(new { ok = false, error = "Invalid JSON body" }); }
+    var action = body?["action"]?.GetValue<string>()?.Trim();
+    if (string.IsNullOrEmpty(action)) return Results.BadRequest(new { ok = false, error = "Missing action" });
+    var result = await remote.SendPhoneActionAsync(action, body, ct);
+    return Results.Json(result);
+});
+app.MapGet("/api/remote/phone-screen", (RemoteSocketHandler remote, HttpResponse res) =>
+{
+    if (remote.LastScreenFrame() is not { } frame) return Results.NotFound();
+    res.Headers.CacheControl = "no-store";
+    res.Headers["X-Frame-Timestamp"] = frame.TimestampMs.ToString(CultureInfo.InvariantCulture);
+    return Results.File(frame.JpegBytes, "image/jpeg");
+});
+app.MapGet("/api/remote/ai/status", async (RemoteAiService ai, CancellationToken ct) =>
+    Results.Json(await ai.BuildStatusSnapshotAsync(ct)));
+app.MapPost("/api/remote/ai/ask", async (HttpRequest req, RemoteAiService ai, CancellationToken ct) =>
+{
+    JsonObject? body;
+    try { body = await req.ReadFromJsonAsync<JsonObject>(cancellationToken: ct); }
+    catch { return Results.BadRequest(new { ok = false, error = "Invalid JSON body" }); }
+    var target = body?["target"]?.GetValue<string>() ?? "antigravity";
+    var prompt = body?["prompt"]?.GetValue<string>() ?? "";
+    var model = body?["model"]?.GetValue<string>();
+    var res = await ai.AskAsync(target, prompt, model, requestWrite: false, "Local", "127.0.0.1", "desktop-ui", ct);
+    return Results.Json(res);
+});
 
 // ---------------------------------------------------------------- Wi-Fi pairing (local / USB only)
 // The phone calls this through the USB tunnel and stores everything it needs to connect over Wi-Fi.
@@ -294,13 +383,13 @@ app.MapGet("/api/pair", (HttpRequest req, ConfigStore cfg) =>
         !gate.PhoneAllowed(connection.LocalPort, req.IsHttps, req.Method, req.Path, req.Headers.Origin.ToString(), req.Headers.Authorization))
         return Results.StatusCode(StatusCodes.Status403Forbidden);
     var lan = cfg.Get().Lan;
-    if (!lan.Enabled || lanCert is null) return Results.Json(new { enabled = false, pc = Environment.MachineName });
+    if (!Lan.IsWirelessEnabled(lan) || lanCert is null) return Results.Json(new { enabled = false, pc = Environment.MachineName });
     return Results.Json(new
     {
         enabled = true,
         pc = Environment.MachineName,
-        port = lanCfg.Port,
-        token = lan.Token,
+        port = effectiveLanPort,
+        token = EnvConfig.Get("PHONEBOX_REMOTE_TOKEN") ?? lan.Token,
         fingerprint = Lan.Fingerprint(lanCert),
         hosts = Lan.Addresses(),
         macs = WakeOnLan.LocalMacs(),
@@ -313,19 +402,19 @@ app.MapGet("/api/wake/macs", () => Results.Json(new { macs = WakeOnLan.LocalMacs
 // Pairing without USB (see PairingCodes). Start and cancel are local only (settings page); the phone claims over Wi-Fi.
 app.MapPost("/api/pair/start", (ConfigStore cfg, PairingCodes codes) =>
 {
-    if (!cfg.Get().Lan.Enabled || lanCert is null)
-        return Results.Json(new { enabled = false, configured = cfg.Get().Lan.Enabled });
+    if (!Lan.IsWirelessEnabled(cfg.Get().Lan) || lanCert is null)
+        return Results.Json(new { enabled = false, configured = Lan.IsWirelessEnabled(cfg.Get().Lan) });
     var (code, expiresAt, attempt) = codes.Start(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     var hosts = Lan.Addresses();
     var fingerprint = Lan.Fingerprint(lanCert);
-    var link = PairingCodes.Link(Environment.MachineName, fingerprint, lanCfg.Port, hosts, code);
+    var link = PairingCodes.Link(Environment.MachineName, fingerprint, effectiveLanPort, hosts, code);
     var apk = $"https://github.com/ersinkoc/phonebox/releases/download/v{AppPaths.Version}/PhoneBox-{AppPaths.Version}.apk";
     return Results.Json(new
     {
         enabled = true,
         pc = Environment.MachineName,
         hosts,
-        port = lanCfg.Port,
+        port = effectiveLanPort,
         expiresAt,
         claims = codes.Claims,
         attempt,
@@ -339,17 +428,17 @@ app.MapPost("/api/pair/start", (ConfigStore cfg, PairingCodes codes) =>
 app.MapPost("/api/pair/cancel", (long attempt, PairingCodes codes) => { codes.Cancel(attempt); return Results.Ok(); });
 app.MapGet("/api/pair/status", (PairingCodes codes) => Results.Json(new { claims = codes.Claims }));
 app.MapPost("/api/pair/claim", (HttpRequest req, ConfigStore cfg, PairingCodes codes) =>
-    ClaimPairingAsync(req, cfg, codes, lanCert, lanCfg.Port, app.Logger));
+    ClaimPairingAsync(req, cfg, codes, lanCert, effectiveLanPort, app.Logger));
 
 app.MapGet("/api/lan", (ConfigStore cfg) => Results.Json(new
 {
-    configured = cfg.Get().Lan.Enabled,
+    configured = Lan.IsWirelessEnabled(cfg.Get().Lan),
     active = lanCert is not null,
-    port = lanCfg.Port,
+    port = effectiveLanPort,
     // with a port that could not be opened, only a new port (or turning Wi-Fi on again later) needs a restart
     restartNeeded = lanPortProblem is not null
-        ? cfg.Get().Lan.Enabled && cfg.Get().Lan.Port != lanCfg.Port
-        : cfg.Get().Lan.Enabled != (lanCert is not null) || (lanCert is not null && cfg.Get().Lan.Port != lanCfg.Port),
+        ? Lan.IsWirelessEnabled(cfg.Get().Lan) && cfg.Get().Lan.Port != effectiveLanPort
+        : Lan.IsWirelessEnabled(cfg.Get().Lan) != (lanCert is not null) || (lanCert is not null && cfg.Get().Lan.Port != effectiveLanPort),
     portProblem = lanPortProblem,
     hosts = Lan.Addresses(),
     fingerprint = lanCert is null ? null : Lan.Fingerprint(lanCert),
@@ -358,10 +447,32 @@ app.MapGet("/api/lan", (ConfigStore cfg) => Results.Json(new
 app.MapGet("/api/update", (UpdateService upd, ConfigStore cfg, HttpRequest req) =>
     Results.Json(new { status = upd.Status(!RequestGate.IsIosApp(req.Headers)), auto = cfg.Get().Updates.Auto, installed = UpdateService.CanUpdateAgent }));
 // Settings › General: install the phone app on a phone that does not have it yet (local only).
-app.MapPost("/api/phone/install", async (UpdateService upd) =>
-    await upd.InstallAppAsync() is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true }));
-app.MapPost("/api/update/check", async (UpdateService upd) => { await upd.CheckAsync(); return Results.Json(upd.Status()); });
-app.MapPost("/api/update/apply", (UpdateService upd) => { _ = Task.Run(() => upd.ApplyAsync()); return Results.Accepted(); });
+app.MapPost("/api/phone/install", async (UpdateService upd, ConfigStore cfg) =>
+{
+    if (UpdateService.IsUpstreamSelfUpdateDisabled(cfg.Get()))
+        return Results.BadRequest(new { error = "Upstream APK install from ersinkoc/phonebox is disabled on this custom PhoneBox Remote build." });
+    return await upd.InstallAppAsync() is { } error ? Results.BadRequest(new { error }) : Results.Ok(new { ok = true });
+});
+app.MapPost("/api/update/check", async (UpdateService upd, ConfigStore cfg) =>
+{
+    if (UpdateService.IsUpstreamSelfUpdateDisabled(cfg.Get()))
+    {
+        upd.MarkUpstreamBlocked();
+        return Results.Json(upd.Status());
+    }
+    await upd.CheckAsync();
+    return Results.Json(upd.Status());
+});
+app.MapPost("/api/update/apply", (UpdateService upd, ConfigStore cfg) =>
+{
+    if (UpdateService.IsUpstreamSelfUpdateDisabled(cfg.Get()))
+    {
+        upd.MarkUpstreamBlocked();
+        return Results.Ok(new { skipped = true, reason = "Upstream updates from ersinkoc/phonebox are disabled on this custom build." });
+    }
+    _ = Task.Run(() => upd.ApplyAsync());
+    return Results.Accepted();
+});
 
 app.MapPost("/api/restart", (IHostApplicationLifetime life) =>
 {
@@ -512,24 +623,33 @@ app.MapPost("/api/shortcuts/test", async (HttpRequest req, ConfigStore cfg, Push
     return err is null ? Results.Ok() : Results.BadRequest(new { error = err });
 });
 
-app.MapGet("/api/info", (AdbReverse adb, ConfigStore cfg, SystemMonitor monitor) => Results.Json(new
+app.MapGet("/api/info", (AdbReverse adb, ConfigStore cfg, SystemMonitor monitor, RemoteSocketHandler remote) =>
 {
-    version = AppPaths.Version,
-    os = AppPaths.Os,
-    sensors = new { lhm = monitor.LhmStatus },
-    configPath = cfg.Path,
-    logPath = AppPaths.LogPath,
-    adb = AdbReverse.FindAdb(cfg.Get().AdbPath),
-    // USB (adb) or a live stream from the phone in the last few seconds, which covers Wi-Fi / Tailscale too
-    connected = adb.Connected || ApprovalStore.PhoneConnected,
-    via = adb.Connected ? "USB" : ApprovalStore.PhoneConnected ? "Wi-Fi" : null,
-    devices = adb.AllDevices,
-    appMissing = adb.MissingApp,
-    usbProblem = adb.UsbProblem,
-    webviewProblem = WebViewDoctor.DiagnoseRecent(PhoneRegistry.All(), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
-    // the clipboard bridge is on but macOS gives the agent no text (its paste privacy setting): the card says so
-    bridgeRefused = app.Services.GetService<ClipboardBridge>()?.Refused ?? false,
-}));
+    var remoteClients = remote.ActiveClients();
+    var via = adb.Connected ? "USB"
+        : remoteClients.Count > 0 ? remoteClients[0].Route
+        : ApprovalStore.PhoneConnected ? "Wi-Fi"
+        : null;
+    return Results.Json(new
+    {
+        version = AppPaths.Version,
+        os = AppPaths.Os,
+        sensors = new { lhm = monitor.LhmStatus },
+        configPath = cfg.Path,
+        logPath = AppPaths.LogPath,
+        adb = AdbReverse.FindAdb(cfg.Get().AdbPath),
+        // USB (adb), authenticated WebSocket/Tailscale/Relay, or live SSE stream
+        connected = adb.Connected || remoteClients.Count > 0 || ApprovalStore.PhoneConnected,
+        via,
+        devices = adb.AllDevices,
+        remoteClients,
+        appMissing = adb.MissingApp,
+        usbProblem = adb.UsbProblem,
+        webviewProblem = WebViewDoctor.DiagnoseRecent(PhoneRegistry.All(), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+        // the clipboard bridge is on but macOS gives the agent no text (its paste privacy setting): the card says so
+        bridgeRefused = app.Services.GetService<ClipboardBridge>()?.Refused ?? false,
+    });
+});
 
 // Quotes for the Stocks widget: the watchlist comes from Config.Stocks.
 app.MapGet("/api/stocks", (StockService stocks, ConfigStore cfg) =>
@@ -1186,7 +1306,7 @@ app.MapPost("/api/volume", (int? level, string? op, AudioControl audio) =>
     return ok ? Results.Json(audio.Current()) : Results.BadRequest();
 });
 
-app.MapGet("/api/quotas", (QuotaMonitor q) => Results.Json(new { providers = q.Snapshot(), overview = q.Overview() }));
+app.MapGet("/api/quotas", (QuotaMonitor q) => Results.Json(new { providers = q.Snapshot(), overview = q.Overview(), catalog = CodexBar.Catalog() }));
 
 app.MapGet("/api/work", (SessionMonitor s, GitHubMonitor gh) => Results.Json(WorkFeed.Build(s, gh)));
 
@@ -1397,10 +1517,10 @@ public partial class Program
     internal static async Task<IResult> ClaimPairingAsync(HttpRequest req, ConfigStore cfg, PairingCodes codes,
         System.Security.Cryptography.X509Certificates.X509Certificate2? lanCert, int lanPort, ILogger log)
     {
-        if (!cfg.Get().Lan.Enabled || lanCert is null || req.ContentLength is > 1024) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (!Lan.IsWirelessEnabled(cfg.Get().Lan) || lanCert is null || req.ContentLength is > 1024) return Results.StatusCode(StatusCodes.Status403Forbidden);
         var code = await PairingCodes.ReadClaimCodeAsync(req);
         var lan = cfg.Get().Lan;
-        if (!lan.Enabled || code is null || !codes.Claim(code, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+        if (!Lan.IsWirelessEnabled(lan) || code is null || !codes.Claim(code, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         log.LogInformation("phone paired over Wi-Fi ({Model})", req.Headers["X-PhoneBox-Model"].ToString());
         return Results.Json(new
@@ -1408,7 +1528,7 @@ public partial class Program
             enabled = true,
             pc = Environment.MachineName,
             port = lanPort,
-            token = lan.Token,
+            token = EnvConfig.Get("PHONEBOX_REMOTE_TOKEN") ?? lan.Token,
             fingerprint = Lan.Fingerprint(lanCert),
             hosts = Lan.Addresses(),
             macs = WakeOnLan.LocalMacs(),

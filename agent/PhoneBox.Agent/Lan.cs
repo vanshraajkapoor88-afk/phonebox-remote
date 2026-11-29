@@ -63,11 +63,31 @@ public static class Lan
         }
     }
 
-    /// <summary>Addresses the phone can try: private LAN IPv4 addresses first, then Tailscale (100.64.0.0/10).</summary>
+    /// <summary>Tailscale IPv4 addresses (100.64.0.0/10) plus any explicit override from PHONEBOX_TAILSCALE_IP in .env.</summary>
+    public static IReadOnlyList<string> TailscaleAddresses()
+    {
+        var list = new List<string>();
+        if (EnvConfig.Get("PHONEBOX_TAILSCALE_IP") is { } explicitIp && IPAddress.TryParse(explicitIp, out _))
+            list.Add(explicitIp);
+
+        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+            foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+            {
+                if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                var b = ua.Address.GetAddressBytes();
+                if (b[0] == 100 && b[1] is >= 64 and <= 127) list.Add(ua.Address.ToString());
+            }
+        }
+        return list.Distinct().ToList();
+    }
+
+    /// <summary>Addresses the phone can try: Tailscale (100.64.0.0/10) and private LAN IPv4 addresses.</summary>
     public static IReadOnlyList<string> Addresses()
     {
         var lan = new List<string>();
-        var tailscale = new List<string>();
+        var tailscale = new List<string>(TailscaleAddresses());
         foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
@@ -84,7 +104,7 @@ public static class Lan
                 else if (b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168)) lan.Add(ua.Address.ToString());
             }
         }
-        return lan.Concat(tailscale).Distinct().ToList();
+        return tailscale.Concat(lan).Distinct().ToList();
     }
 
     /// <summary>
@@ -126,7 +146,7 @@ public static class Lan
         // the Steam library widget: the list of installed games, an installed game's cover (the tiles' <img>), and starting a
         // game (off unless the asking widget, on an enabled page, allows it). /api/steam/games, the settings page's picker, stays local.
         || path == "/api/steam/library" || path == "/api/steam/cover" || path == "/api/steam/launch"
-        || path.StartsWithSegments("/api/widget") || path.StartsWithSegments("/api/calendar") || path.StartsWithSegments("/api/feeds") || path.StartsWithSegments("/api/photos") || path == "/api/camera" || path == "/api/spectrum" || path.StartsWithSegments("/api/docker") || path.StartsWithSegments("/api/obs") || path.StartsWithSegments("/api/discord") || path == "/api/steam" || path == "/api/steam/avatar" || path.StartsWithSegments("/api/batteries") || path.StartsWithSegments("/api/ha/states") || path.StartsWithSegments("/api/ha/toggle") || path.StartsWithSegments("/api/approvals") || path.StartsWithSegments("/api/rules/pause") || path.StartsWithSegments("/api/phone/battery") || path.StartsWithSegments("/api/stream") || path.StartsWithSegments("/api/trackpad") || path == "/api/pair/claim" || path == "/api/wake/macs" || path == "/api/bridge/clipboard" || path == "/api/bridge/stream" || path == "/api/bridge/notification" || IsWebhook(path);
+        || path.StartsWithSegments("/api/widget") || path.StartsWithSegments("/api/calendar") || path.StartsWithSegments("/api/feeds") || path.StartsWithSegments("/api/photos") || path == "/api/camera" || path == "/api/spectrum" || path.StartsWithSegments("/api/docker") || path.StartsWithSegments("/api/obs") || path.StartsWithSegments("/api/discord") || path == "/api/steam" || path == "/api/steam/avatar" || path.StartsWithSegments("/api/batteries") || path.StartsWithSegments("/api/ha/states") || path.StartsWithSegments("/api/ha/toggle") || path.StartsWithSegments("/api/approvals") || path.StartsWithSegments("/api/rules/pause") || path.StartsWithSegments("/api/phone/battery") || path.StartsWithSegments("/api/stream") || path.StartsWithSegments("/api/trackpad") || path == "/api/remote" || path == "/api/pair/claim" || path == "/api/wake/macs" || path == "/api/bridge/clipboard" || path.StartsWithSegments("/api/bridge/stream") || path == "/api/bridge/notification" || IsWebhook(path);
 
     /// <summary>
     /// The one Wi-Fi path that needs no key: a phone pairing without USB trades a one-time code for it (see
@@ -141,13 +161,21 @@ public static class Lan
 
     internal enum LanAccess { Denied, Phone, Webhook, PairingClaim }
 
+    internal static bool IsWirelessEnabled(LanConfig lan) =>
+        lan.Enabled
+        || !string.IsNullOrEmpty(EnvConfig.Get("PHONEBOX_REMOTE_TOKEN"))
+        || !string.IsNullOrEmpty(EnvConfig.Get("PHONEBOX_TAILSCALE_IP"));
+
     internal static LanAccess AuthorizeRequest(LanConfig lan, string method, PathString path, string origin, string? authorization, string? queryToken)
     {
-        if (!lan.Enabled || origin != "" || !AllowedOverLan(path)) return LanAccess.Denied;
+        if (!IsWirelessEnabled(lan) || origin != "" || !AllowedOverLan(path)) return LanAccess.Denied;
         // A hand-edited config can give both keys the same value. Every webhook sender then holds the phone key too,
         // and the agent cannot tell them apart, so that value is not trusted as a phone key until one of them changes.
         var sharedKey = string.Equals(lan.Token, lan.WebhookToken, StringComparison.Ordinal);
         if (!sharedKey && !string.IsNullOrEmpty(lan.Token) && Matches(authorization, lan.Token)) return LanAccess.Phone;
+        var envToken = EnvConfig.Get("PHONEBOX_REMOTE_TOKEN");
+        if (!string.IsNullOrEmpty(envToken) && !string.Equals(envToken, lan.WebhookToken, StringComparison.Ordinal) && Matches(authorization, envToken))
+            return LanAccess.Phone;
         if (IsWebhook(path) && !string.IsNullOrEmpty(lan.WebhookToken)
             && (Matches(authorization, lan.WebhookToken) || MatchesQuery(queryToken, lan.WebhookToken)))
             return LanAccess.Webhook;

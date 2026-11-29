@@ -82,12 +82,24 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
     private bool PhoneRetryPending => _latest?.Version is { } latest && _phoneRetryFor == latest
         && _phoneRetry.Any(cfg.Get().UsesUsbDevice);
 
+    internal static bool IsUpstreamSelfUpdateDisabled(AgentConfig cfg) =>
+        string.Equals(cfg.Updates.Repo?.Trim(), "ersinkoc/phonebox", StringComparison.OrdinalIgnoreCase)
+        && Environment.GetEnvironmentVariable("PHONEBOX_ALLOW_UPSTREAM_UPDATE") != "1";
+
+    internal void MarkUpstreamBlocked()
+    {
+        _latest = null;
+        _state = "idle";
+        _error = "Disabled for custom PhoneBox Remote build (keeps wireless & Tailscale features).";
+    }
+
     public UpdateStatus Status(bool includeAndroid = true)
     {
+        var blocked = IsUpstreamSelfUpdateDisabled(cfg.Get());
         var latest = _latest?.Version;
         var appVersion = includeAndroid ? AppVersion : null;
         return new UpdateStatus(AppPaths.Version, appVersion, latest, _latest?.Url,
-            latest is not null && Newer(latest, AppPaths.Version) && (RunningInBundle ? _latest!.AgentDmg : _latest!.AgentZip) is not null,
+            !blocked && latest is not null && Newer(latest, AppPaths.Version) && (RunningInBundle ? _latest!.AgentDmg : _latest!.AgentZip) is not null,
             includeAndroid && latest is not null && _latest!.Apk is not null
                 && (appVersion is not null && Newer(latest, appVersion) || PhoneRetryPending),
             _lastCheck, _state, _error);
@@ -102,8 +114,20 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
         if (RunningInstalled) RemoveFrameworkDependentLeftovers(InstallDir, SingleFile);
         await Task.Delay(TimeSpan.FromSeconds(20), ct);
         var nextCheck = DateTime.MinValue;
+        var loggedDisabled = false;
         while (!ct.IsCancellationRequested)
         {
+            if (IsUpstreamSelfUpdateDisabled(cfg.Get()))
+            {
+                _latest = null;
+                if (!loggedDisabled)
+                {
+                    loggedDisabled = true;
+                    log.LogInformation("Upstream ersinkoc/phonebox self-updates are disabled on this custom PhoneBox Remote build.");
+                }
+                await Task.Delay(TimeSpan.FromMinutes(5), ct);
+                continue;
+            }
             if (DateTime.UtcNow >= nextCheck)
             {
                 await CheckAsync(ct);
@@ -173,7 +197,7 @@ public sealed class UpdateService(ConfigStore cfg, AdbReverse adb, IHostApplicat
                     log.LogWarning("phone update failed: {Msg}", ex.Message);
                 }
             }
-            if (s.AgentUpdate && CanUpdateAgent && !(automatic && RunningInBundle && _bundleFailedVersion is { } failed1 && failed1 == _latest?.Version))
+            if (s.AgentUpdate && CanUpdateAgent && !IsUpstreamSelfUpdateDisabled(cfg.Get()) && !(automatic && RunningInBundle && _bundleFailedVersion is { } failed1 && failed1 == _latest?.Version))
             {
                 attempted = true;
                 if (RunningInBundle) await UpdateBundleAsync(ct);

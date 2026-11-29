@@ -14,18 +14,20 @@ public sealed class Tray : IHostedService
     private readonly IHostApplicationLifetime _life;
     private readonly AdbReverse _adb;
     private readonly ConfigStore _config;
+    private readonly RemoteSocketHandler? _remote;
     private static readonly ResourceManager Strings = new("PhoneBox.Agent.TrayStrings", typeof(Tray).Assembly);
     private Thread? _thread;
     private ApplicationContext? _ctx;
     private Control? _invoker;
     private NotifyIcon? _icon;
 
-    public Tray(IHostApplicationLifetime life, AdbReverse adb, AgentEndpoint endpoint, ConfigStore config)
+    public Tray(IHostApplicationLifetime life, AdbReverse adb, AgentEndpoint endpoint, ConfigStore config, RemoteSocketHandler? remote = null)
     {
         SettingsUrl = endpoint.SettingsUrl;
         _life = life;
         _adb = adb;
         _config = config;
+        _remote = remote;
     }
 
     public Task StartAsync(CancellationToken ct)
@@ -52,8 +54,10 @@ public sealed class Tray : IHostedService
     private static string Text(string key, CultureInfo culture) =>
         Strings.GetString(key, culture) ?? throw new MissingManifestResourceException(key);
 
+    private bool AnyConnected => _adb.Connected || (_remote?.HasConnectedClient ?? false);
+
     private string Tooltip(CultureInfo culture) =>
-        Text(_adb.Connected ? "tooltipConnected" : "tooltipWaiting", culture);
+        Text(AnyConnected ? "tooltipConnected" : "tooltipWaiting", culture);
 
     private void Run()
     {
@@ -94,9 +98,13 @@ public sealed class Tray : IHostedService
             openLog.Text = Text("openLog", culture);
             autostart.Text = Text("autostart", culture);
             quit.Text = Text("quit", culture);
-            status.Text = _adb.Connected
-                ? string.Format(culture, Text("connected", culture), _adb.Devices)
-                : Text("disconnected", culture);
+            var remoteClients = _remote?.ActiveClients() ?? [];
+            if (_adb.Connected)
+                status.Text = string.Format(culture, Text("connected", culture), _adb.Devices);
+            else if (remoteClients.Count > 0)
+                status.Text = string.Format(culture, Text("connected", culture), $"{remoteClients[0].Model} via {remoteClients[0].Route}");
+            else
+                status.Text = Text("disconnected", culture);
             _icon!.Text = Tooltip(culture);
             autostart.Checked = File.Exists(AppPaths.StartupShortcut);
         };
@@ -113,6 +121,13 @@ public sealed class Tray : IHostedService
         {
             try { host.BeginInvoke(() => _icon.Text = Tooltip(UiCulture())); } catch { }
         };
+        if (_remote is not null)
+        {
+            _remote.StateChanged += () =>
+            {
+                try { host.BeginInvoke(() => _icon.Text = Tooltip(UiCulture())); } catch { }
+            };
+        }
 
         Application.Run(_ctx);
         _icon.Visible = false;

@@ -361,6 +361,15 @@ public static class Shortcuts
         {
             StartStandIn(alt, sc);
         }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode is 2 or 3 or 1155)
+        {
+            var installed = WindowsAppLauncher.ListInstalled();
+            var hit = WindowsAppLauncher.FindBestMatch(sc.Label, installed)
+                ?? WindowsAppLauncher.FindBestMatch(sc.Id, installed)
+                ?? WindowsAppLauncher.FindBestMatch(sc.Cmd, installed);
+            if (hit is null || WindowsAppLauncher.TryLaunch(hit.LaunchTarget) is not null)
+                throw;
+        }
 #else
         // a missing program does not throw here: .NET hands the name to xdg-open, which fails on its own
         if (TerminalStandIns(sc.Cmd, Environment.GetEnvironmentVariable("TERMINAL")) is { Length: > 0 } alts && Sh.Which(sc.Cmd) is null
@@ -413,7 +422,7 @@ public static class Shortcuts
     /// which lets it pass the right to come forward to any process; the app, or the launcher it starts through, then
     /// takes it when its window opens. The right ends with the user's next input.
     /// </summary>
-    private static void LetTheNewWindowComeForward()
+    internal static void LetTheNewWindowComeForward()
     {
         try { if (KeySender.NudgeInput()) AllowSetForegroundWindow(-1 /* ASFW_ANY */); } catch { }
     }

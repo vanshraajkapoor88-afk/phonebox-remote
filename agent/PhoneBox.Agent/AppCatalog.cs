@@ -36,12 +36,19 @@ public sealed class AppCatalog(ConfigStore config, ILogger<AppCatalog> log)
     /// <summary>For tests: the conversion instead of sips / Quick Look.</summary>
     internal Func<AppEntry, byte[]?> Converter { get; init; } = MakeIcon;
 
-    /// <summary>Folders scanned for .app bundles (top level and one folder deep, e.g. /Applications/Utilities).</summary>
-    internal IReadOnlyList<string> Roots { get; init; } = OperatingSystem.IsMacOS()
+    private bool _customRoots;
+    private IReadOnlyList<string> _roots = OperatingSystem.IsMacOS()
         ? ["/Applications", "/System/Applications", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Applications")]
         : [];
 
-    public static bool Supported => OperatingSystem.IsMacOS();
+    /// <summary>Folders scanned for .app bundles (top level and one folder deep, e.g. /Applications/Utilities).</summary>
+    internal IReadOnlyList<string> Roots
+    {
+        get => _roots;
+        init { _roots = value; _customRoots = true; }
+    }
+
+    public static bool Supported => OperatingSystem.IsMacOS() || OperatingSystem.IsWindows();
 
     /// <summary>Convert all icons in the background after a scan (off in tests, which scan fake bundles).</summary>
     internal bool WarmIcons { get; init; } = true;
@@ -70,12 +77,23 @@ public sealed class AppCatalog(ConfigStore config, ILogger<AppCatalog> log)
     internal void Rescan()
     {
         var found = new Dictionary<string, AppEntry>(StringComparer.Ordinal);
-        foreach (var root in Roots)
-            foreach (var app in Bundles(root))
+        if (OperatingSystem.IsWindows() && !_customRoots)
+        {
+            foreach (var w in WindowsAppLauncher.ListInstalled())
             {
-                var entry = new AppEntry(IdOf(app), System.IO.Path.GetFileNameWithoutExtension(app), app);
+                var entry = new AppEntry(IdOf(w.LaunchTarget), w.Name, w.LaunchTarget);
                 found.TryAdd(entry.Id, entry);
             }
+        }
+        else
+        {
+            foreach (var root in Roots)
+                foreach (var app in Bundles(root))
+                {
+                    var entry = new AppEntry(IdOf(app), System.IO.Path.GetFileNameWithoutExtension(app), app);
+                    found.TryAdd(entry.Id, entry);
+                }
+        }
         var list = found.Values.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
         lock (_lock)
         {
@@ -124,9 +142,15 @@ public sealed class AppCatalog(ConfigStore config, ILogger<AppCatalog> log)
     /// <summary>Opens (or brings forward) an app from the last scan; returns an error message, or null when it worked.</summary>
     public string? Open(string id)
     {
-        if (!Supported) return "Opening apps is supported on macOS only";
+        if (!Supported) return "Opening apps is supported on macOS and Windows";
         if (!OpenAllowed()) return "Add an All apps widget to a page to open apps from the phone";
         if (Find(id) is not { } app) return "Unknown app";
+        if (OperatingSystem.IsWindows())
+        {
+            var err = WindowsAppLauncher.TryLaunch(app.Path);
+            log.LogInformation("app {Name} opened from the phone: {Result}", app.Name, err is null ? "ok" : err);
+            return err;
+        }
         if (!Directory.Exists(app.Path)) return $"{app.Name} is no longer installed";
         // open(1) with the bundle path as a single argument: no shell, nothing from the request but the id.
         var ok = Run(10_000, "/usr/bin/open", app.Path) is not null;
@@ -171,6 +195,9 @@ public sealed class AppCatalog(ConfigStore config, ILogger<AppCatalog> log)
 
     private static byte[]? MakeIcon(AppEntry app)
     {
+#if WINDOWS
+        if (ShortcutIcons.ExtractWindowsIconPng(app.Path) is { } winPng) return winPng;
+#endif
         var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "phonebox-app-icons");
         var id = IdOf(app.Path);
         // converters write to names of their own; only a finished PNG is moved (renamed) to the cached name, so a reader

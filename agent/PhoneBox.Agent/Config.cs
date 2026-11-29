@@ -36,6 +36,8 @@ public sealed class AgentConfig
     public BridgeConfig Bridge { get; set; } = new();
     /// <summary>Antigravity chats on the AI sessions widget (off by default).</summary>
     public AntigravityConfig Antigravity { get; set; } = new();
+    /// <summary>Remote access from phone to laptop AIs (Antigravity, Ollama, CLIs); read-only by default.</summary>
+    public RemoteAiConfig RemoteAi { get; set; } = new();
     /// <summary>OpenCode prompts and sessions on the phone; everything is off until the settings page turns it on.</summary>
     [JsonPropertyName("opencode")]
     public OpenCodeConfig OpenCode { get; set; } = new();
@@ -411,6 +413,20 @@ public sealed class AntigravityConfig
     public bool Sessions { get; set; }
     /// <summary>Show each Antigravity chat's title from its local annotation file on the phone (off by default).</summary>
     public bool ShareSessionTitles { get; set; }
+}
+
+public sealed class RemoteAiConfig
+{
+    /// <summary>Allow authenticated remote phones to view AI sessions and prompt local AIs.</summary>
+    public bool Enabled { get; set; } = true;
+    /// <summary>Read-only Q&amp;A by default. Must be true AND confirmed on phone before allowing file edits.</summary>
+    public bool AllowWrites { get; set; }
+    /// <summary>Workspace root directory exposed to Antigravity / AI tools (empty = user profile).</summary>
+    public string AllowedWorkspace { get; set; } = "";
+    /// <summary>Optional default model name (for Antigravity / Ollama).</summary>
+    public string DefaultModel { get; set; } = "";
+    /// <summary>Vacation keep-awake mode: prevents Windows sleep while on AC power (display may still turn off).</summary>
+    public bool KeepAwake { get; set; }
 }
 
 /// <summary>WorkBuddy: permission prompts reuse the Claude Code hook protocol (its own settings file),
@@ -886,8 +902,13 @@ public sealed partial class ConfigStore(string path)
         c.Weather.Unit = WeatherUnitJsonConverter.Normalize(c.Weather.Unit);
         c.Weather.Model = WeatherModelJsonConverter.Normalize(c.Weather.Model);
         c.CodexBar ??= new();
-        // The same ids as the checkboxes in settings.html (cb_claude, cb_codex, cb_antigravity, cb_grok).
-        c.CodexBar.Providers = (c.CodexBar.Providers ?? []).Where(p => p is "claude" or "codex" or "antigravity" or "grok").Distinct().ToArray();
+        // Support all AI providers known to PhoneBox / CodexBar instead of restricting to 4 hardcoded ones.
+        c.CodexBar.Providers = (c.CodexBar.Providers ?? [])
+            .Select(p => p?.Trim().ToLowerInvariant())
+            .Where(p => !string.IsNullOrEmpty(p) && CodexBar.IsKnownProvider(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray()!;
+        c.CodexBar.ProviderOptions = NormalizeProviderOptions(c.CodexBar);
         c.CodexBar.PageSize = Math.Clamp(c.CodexBar.PageSize, 0, 6);
         c.CodexBar.RotateInterval = Math.Clamp(c.CodexBar.RotateInterval, 2, 300);
         c.Night ??= new();
@@ -949,6 +970,9 @@ public sealed partial class ConfigStore(string path)
             .DistinctBy(x => x.key).Select(x => x.d).DistinctBy(d => d.Label, StringComparer.OrdinalIgnoreCase).Take(10).ToArray();
         c.Cursor ??= new();
         c.Antigravity ??= new();
+        c.RemoteAi ??= new();
+        c.RemoteAi.AllowedWorkspace = c.RemoteAi.AllowedWorkspace?.Trim() ?? "";
+        c.RemoteAi.DefaultModel = c.RemoteAi.DefaultModel?.Trim() ?? "";
         c.OpenCode ??= new();
         c.Bridge ??= new(); // a hand-edited "bridge": null must not break /api/config or the clipboard poll
         c.OpenCode.TimeoutSec = Math.Clamp(c.OpenCode.TimeoutSec, 10, 3600);
@@ -1308,8 +1332,44 @@ public sealed partial class ConfigStore(string path)
     [GeneratedRegex(@"^([01]\d|2[0-3]):[0-5]\d$")]
     private static partial Regex HhMm();
 
+    private static Dictionary<string, AiProviderOption> NormalizeProviderOptions(CodexBarConfig cfg)
+    {
+        var clean = new Dictionary<string, AiProviderOption>(StringComparer.OrdinalIgnoreCase);
+        if (cfg.ProviderOptions is not null)
+        {
+            foreach (var (rawKey, rawOpt) in cfg.ProviderOptions)
+            {
+                if (rawOpt is null || !CodexBar.IsKnownProvider(rawKey)) continue;
+                var id = rawKey.Trim().ToLowerInvariant();
+                clean[id] = new AiProviderOption
+                {
+                    Enabled = rawOpt.Enabled,
+                    LivePolling = rawOpt.LivePolling,
+                    ShowInStatus = rawOpt.ShowInStatus,
+                    RefreshIntervalSec = Math.Clamp(rawOpt.RefreshIntervalSec <= 0 ? 180 : rawOpt.RefreshIntervalSec, 30, 3600),
+                    SourceMode = rawOpt.SourceMode is "local" or "codexbar" ? rawOpt.SourceMode : "auto",
+                };
+            }
+        }
+        // Keep legacy codexBar.codexLiveQuota synchronized with providerOptions["codex"].livePolling
+        if (clean.TryGetValue("codex", out var codexOpt))
+            cfg.CodexLiveQuota = codexOpt.LivePolling || cfg.CodexLiveQuota;
+        else if (cfg.CodexLiveQuota)
+            clean["codex"] = new AiProviderOption { Enabled = cfg.Providers.Contains("codex"), LivePolling = true };
+        return clean;
+    }
+
     [GeneratedRegex("^[a-z0-9]{6,32}$")]
     private static partial Regex CameraId();
+}
+
+public sealed class AiProviderOption
+{
+    public bool Enabled { get; set; } = true;
+    public bool LivePolling { get; set; }
+    public bool ShowInStatus { get; set; } = true;
+    public int RefreshIntervalSec { get; set; } = 180;
+    public string SourceMode { get; set; } = "auto";
 }
 
 public sealed class CodexBarConfig
@@ -1320,6 +1380,8 @@ public sealed class CodexBarConfig
     public int RotateInterval { get; set; } = 8;
     /// <summary>Opt-in: poll live Codex quotas through the local Codex CLI app-server (off by default).</summary>
     public bool CodexLiveQuota { get; set; }
+    /// <summary>Per-AI provider options across all supported AIs (not just Codex).</summary>
+    public Dictionary<string, AiProviderOption> ProviderOptions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>

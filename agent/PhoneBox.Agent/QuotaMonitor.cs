@@ -226,13 +226,22 @@ public sealed partial class QuotaMonitor(ConfigStore config, ILogger<QuotaMonito
     internal IReadOnlyList<QuotaProvider> Snapshot(long now)
     {
         var external = _external;
+        var opts = config?.Get().CodexBar.ProviderOptions;
+        QuotaProvider? SelectFor(string id, QuotaProvider? local, QuotaProvider? ext)
+        {
+            var mode = opts is not null && opts.TryGetValue(id, out var o) ? o.SourceMode : "auto";
+            if (mode == "local") return local;
+            if (mode == "codexbar") return CodexBar.Select(null, ext, now) ?? local;
+            return id == "grok" ? GrokSelect(local, ext, now) : CodexBar.Select(local, ext, now);
+        }
+
         var core = new[] { "claude", "codex", "antigravity", "grok" }
             .Select(id => id switch
             {
-                "codex" => CodexSnapshot(now, external.FirstOrDefault(p => p.Id == id)),
-                "claude" => CodexBar.Select(_claude, external.FirstOrDefault(p => p.Id == id), now),
-                "grok" => GrokSelect(_grok, external.FirstOrDefault(p => p.Id == id), now),
-                _ => CodexBar.Select(_antigravity, external.FirstOrDefault(p => p.Id == id), now),
+                "codex" => SelectFor(id, CodexSnapshot(now, external.FirstOrDefault(p => p.Id == id)), external.FirstOrDefault(p => p.Id == id)),
+                "claude" => SelectFor(id, _claude, external.FirstOrDefault(p => p.Id == id)),
+                "grok" => SelectFor(id, _grok, external.FirstOrDefault(p => p.Id == id)),
+                _ => SelectFor(id, _antigravity, external.FirstOrDefault(p => p.Id == id)),
             })
             .OfType<QuotaProvider>();
         var extra = external
@@ -268,8 +277,13 @@ public sealed partial class QuotaMonitor(ConfigStore config, ILogger<QuotaMonito
     internal bool IsGrokEnabled() => config is null || config.Get().ShowGrokQuota();
 
     /// <summary>Returns true when live Codex CLI polling is opted in and an enabled page shows Codex quotas.</summary>
-    internal bool IsCodexLiveEnabled() => config is null
-        || (config.Get().CodexBar is { CodexLiveQuota: true } settings && settings.Providers.Contains("codex"));
+    internal bool IsCodexLiveEnabled()
+    {
+        if (config is null) return true;
+        var settings = config.Get().CodexBar;
+        var live = settings.CodexLiveQuota || (settings.ProviderOptions.TryGetValue("codex", out var co) && co.LivePolling);
+        return live && settings.Providers.Contains("codex", StringComparer.OrdinalIgnoreCase);
+    }
 
     internal const long CodexLiveIntervalMs = 180_000;
     internal const long CodexLiveStaleMs = 360_000;

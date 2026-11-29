@@ -186,12 +186,12 @@ public sealed class GrokQuotaTests : IDisposable
     private const long Wait = 180_000;
 
     [Fact]
-    public void SavedGrokStaysAndAnUnknownProviderDoesNot()
+    public void SavedGrokAndKnownProvidersStayAndUnknownProviderDoesNot()
     {
         var path = Path.Combine(_root, "config.json");
-        File.WriteAllText(path, """{"codexBar":{"providers":["claude","grok","cursor"]}}""");
+        File.WriteAllText(path, """{"codexBar":{"providers":["claude","grok","cursor","unknown-ai-xyz"]}}""");
         var saved = new ConfigStore(path).Get().CodexBar.Providers;
-        Assert.Equal(["claude", "grok"], saved);
+        Assert.Equal(["claude", "grok", "cursor"], saved);
 
         var fresh = Path.Combine(_root, "fresh.json");
         File.WriteAllText(fresh, "{}");

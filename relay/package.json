@@ -1,0 +1,13 @@
+{
+  "name": "phonebox-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional outward WebSocket relay for PhoneBox when Tailscale peer-to-peer is blocked.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

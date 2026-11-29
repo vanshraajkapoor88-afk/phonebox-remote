@@ -17,6 +17,8 @@ public sealed record QuotaOverview(long TotalTokens, double TotalCost, string Cu
     int ProviderCount, long UpdatedAt, IReadOnlyList<QuotaSubscriptionCost> Subscriptions,
     IReadOnlyList<QuotaTopModelCost> TopModels);
 
+public sealed record AiProviderCatalogItem(string Id, string Name, string Color, string Icon, string Hint, string DefaultSource);
+
 internal static class CodexBar
 {
     private static readonly Dictionary<string, string> Names = new(StringComparer.OrdinalIgnoreCase)
@@ -24,6 +26,7 @@ internal static class CodexBar
         ["claude"] = "Claude",
         ["codex"] = "Codex",
         ["antigravity"] = "Antigravity",
+        ["grok"] = "Grok",
         ["cursor"] = "Cursor",
         ["copilot"] = "Copilot",
         ["gemini"] = "Gemini",
@@ -53,6 +56,39 @@ internal static class CodexBar
         ["vertexai"] = "Vertex AI",
         ["abacus"] = "Abacus",
     };
+
+    private static readonly Dictionary<string, (string Color, string Icon, string Hint, string DefaultSource)> Meta = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["claude"] = ("#d97757", "✳", "Claude Code OAuth (~/.claude/.credentials.json) or CodexBar", "auto"),
+        ["codex"] = ("#e5e7eb", "◎", "Codex CLI app-server live polling, session logs, or CodexBar", "auto"),
+        ["antigravity"] = ("#38bdf8", "✦", "Local Antigravity language server, agy CLI, or CodexBar", "auto"),
+        ["grok"] = ("#f8fafc", "✶", "Grok CLI sign-in (~/.grok/auth.json) or CodexBar", "auto"),
+        ["cursor"] = ("#67e8f9", "◆", "CodexBar provider reading local Cursor session", "codexbar"),
+        ["copilot"] = ("#3b82f6", "◈", "GitHub Copilot quota via CodexBar", "codexbar"),
+        ["gemini"] = ("#60a5fa", "✧", "Google Gemini quota via CodexBar", "codexbar"),
+        ["windsurf"] = ("#2dd4bf", "〰", "Windsurf quota via CodexBar", "codexbar"),
+        ["deepseek"] = ("#6366f1", "◉", "DeepSeek usage & balance via CodexBar", "codexbar"),
+        ["perplexity"] = ("#22d3ee", "✳", "Perplexity usage via CodexBar", "codexbar"),
+        ["openrouter"] = ("#a78bfa", "⇄", "OpenRouter credits & usage via CodexBar", "codexbar"),
+        ["opencode"] = ("#34d399", "◈", "OpenCode quota via CodexBar", "codexbar"),
+        ["jetbrains"] = ("#f43f5e", "❖", "JetBrains AI quota via CodexBar", "codexbar"),
+        ["kimi"] = ("#fb923c", "◐", "Kimi quota via CodexBar", "codexbar"),
+        ["minimax"] = ("#f472b6", "◈", "MiniMax quota via CodexBar", "codexbar"),
+        ["moonshot"] = ("#38bdf8", "☾", "Moonshot quota via CodexBar", "codexbar"),
+        ["ollama"] = ("#e2e8f0", "◎", "Ollama usage via CodexBar", "codexbar"),
+        ["vertexai"] = ("#34a853", "△", "Google Vertex AI quota via CodexBar", "codexbar"),
+    };
+
+    public static bool IsKnownProvider(string? id) => !string.IsNullOrWhiteSpace(id) && Names.ContainsKey(id.Trim());
+
+    public static IReadOnlyList<AiProviderCatalogItem> Catalog() =>
+        Names.Select(kv =>
+        {
+            var meta = Meta.TryGetValue(kv.Key, out var m)
+                ? m
+                : (Color: "#94a3b8", Icon: "●", Hint: $"{kv.Value} quota via CodexBar", DefaultSource: "codexbar");
+            return new AiProviderCatalogItem(kv.Key, kv.Value, meta.Color, meta.Icon, meta.Hint, meta.DefaultSource);
+        }).ToList();
 
     /// <summary>Maps a CodexBar provider identifier to its display name.</summary>
     internal static string DisplayName(string rawId) => Names.TryGetValue(rawId, out var known) ? known : FormatName(rawId);

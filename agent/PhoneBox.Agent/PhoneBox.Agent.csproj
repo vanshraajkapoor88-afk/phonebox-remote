@@ -56,6 +56,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="config.default.json" LogicalName="config.default.json" />
+    <EmbeddedResource Include="remote_ai.py" LogicalName="remote_ai.py" />
     <EmbeddedResource Include="config.default.linux.json" LogicalName="config.default.linux.json" />
     <EmbeddedResource Include="config.default.macos.json" LogicalName="config.default.macos.json" />
     <EmbeddedResource Include="phonebox.ico" LogicalName="phonebox.ico" />

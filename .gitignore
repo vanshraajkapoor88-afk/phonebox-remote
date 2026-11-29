@@ -56,3 +56,14 @@ tools/ui-tests/test-results/
 
 *.log
 *.txt
+
+# Python bytecode / cache
+__pycache__/
+*.py[cod]
+
+# Environment secrets & local audit logs (never commit)
+.env
+.env.*
+!.env.example
+remote-actions.log
+relay/node_modules/
