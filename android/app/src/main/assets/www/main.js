@@ -63,7 +63,7 @@ export const $ = (id) => document.getElementById(id);
 // The native bridge (window.Android) is in every frame, sandboxed widgets included, so each call carries a key that only
 // the panel's own frames receive (MainActivity.bridgeKey). This wrapper adds it.
 const BRIDGE = ['battery', 'buzz', 'haptic', 'is24Hour', 'pcs', 'selectPc', 'forgetPc', 'setBrightness', 'setHomeScreen', 'setOrientation',
-  'setPinned', 'setVolumeKeys', 'setStandby', 'setLanguage', 'transport', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'trackpad', 'canWake', 'wakePc', 'openBridge', 'phoneMedia', 'phoneMediaArt', 'phoneMediaControl', 'phoneAudio', 'phoneVolume', 'phoneMute'];
+  'setPinned', 'setVolumeKeys', 'setStandby', 'setLanguage', 'transport', 'remoteState', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'trackpad', 'canWake', 'wakePc', 'openBridge', 'openRemote', 'phoneMedia', 'phoneMediaArt', 'phoneMediaControl', 'phoneAudio', 'phoneVolume', 'phoneMute'];
 export const bridge = typeof Android === 'undefined' ? null : Object.fromEntries(BRIDGE.filter((m) => typeof Android[m] === 'function')
   .map((m) => [m, (...args) => Android[m](window.__phoneboxKey || '', ...args)]));
 // Live preview inside the agent's layout editor: the layout comes from the editor (unsaved), not from the agent.
@@ -770,12 +770,20 @@ export const quotaWanted = (want, id) => want.includes(id) || want.includes(Stri
 
 export function renderStatus(el, o = {}) {
   const via = transport();
-  const name = online ? (D.state?.host || 'PC') + (via === 'wifi' ? ' · ' + t('status.wiFi') : via === 'usb' ? ' · ' + t('status.usb') : '') : online === false ? t('panel.pcNotConnected') : t('panel.connecting');
+  const rs = (() => { try { return bridge?.remoteState ? JSON.parse(bridge.remoteState()) : null; } catch (_) { return null; } })();
+  const viaLabel = rs?.status === 'connected' ? (rs.mode || 'Remote')
+    : via === 'wifi' ? t('status.wiFi')
+    : via === 'usb' ? t('status.usb')
+    : '';
+  const name = online ? (D.state?.host || 'PC') + (viaLabel ? ' · ' + viaLabel : '') : online === false ? t('panel.pcNotConnected') : t('panel.connecting');
   const kids = [h('span', 'dot ' + (online ? 'on' : online === false ? 'off' : '')), h('span', null, name)];
   const bat = phoneBattery();
   if (bat) kids.push(h('span', 'sep', '·'), h('span', null, bat));
+  const provOpts = cfg.codexBar?.providerOptions || {};
   for (const p of quotaProviders()) {
     const l = p.limits?.[0];
+    const baseId = String(p.id).split('@')[0];
+    if (provOpts[baseId]?.showInStatus === false) continue;
     // Clocks saved before the Providers option have none: show every provider like before.
     if (!l || (o.providers != null && !quotaWanted(o.providers, p.id))) continue;
     const s = h('span', 'qm', h('span', 'sep', '·'), p.name + ' ', h('b', null, Math.round(l.percent) + '%'));
@@ -1083,7 +1091,28 @@ export const mediaHtml = () => `
     <span data-i18n="panel.offlineHelp">${t('panel.offlineHelp')}</span></div>`;
 
 // ---------------------------------------------------------------- quotas
-export const Q_STYLE = { antigravity: { color: '#38bdf8', logo: '✦' }, claude: { color: '#d97757', logo: '✳' }, codex: { color: '#e5e7eb', logo: '◎' }, cursor: { color: '#67e8f9', logo: '◆' }, grok: { color: '#f8fafc', logo: '✶' } };
+export const Q_STYLE = {
+  antigravity: { color: '#38bdf8', logo: '✦' },
+  claude: { color: '#d97757', logo: '✳' },
+  codex: { color: '#e5e7eb', logo: '◎' },
+  cursor: { color: '#67e8f9', logo: '◆' },
+  grok: { color: '#f8fafc', logo: '✶' },
+  copilot: { color: '#3b82f6', logo: '◈' },
+  gemini: { color: '#60a5fa', logo: '✧' },
+  windsurf: { color: '#2dd4bf', logo: '〰' },
+  deepseek: { color: '#6366f1', logo: '◉' },
+  perplexity: { color: '#22d3ee', logo: '✳' },
+  openrouter: { color: '#a78bfa', logo: '⇄' },
+  opencode: { color: '#34d399', logo: '◈' },
+  jetbrains: { color: '#f43f5e', logo: '❖' },
+  kimi: { color: '#fb923c', logo: '◐' },
+  minimax: { color: '#f472b6', logo: '◈' },
+  moonshot: { color: '#38bdf8', logo: '☾' },
+  ollama: { color: '#e2e8f0', logo: '◎' },
+  vertexai: { color: '#34a853', logo: '△' },
+  zai: { color: '#facc15', logo: '⚡' },
+  warp: { color: '#06b6d4', logo: '▶' },
+};
 
 export function fmtReset(ts) {
   if (!ts) return '';
@@ -2275,6 +2304,12 @@ export function openOverview() {
   const ob = $('ovBridge');
   ob.hidden = PREVIEW || !bridge?.openBridge || cfg.bridge?.supported !== true;
   ob.replaceChildren(icon('smartphone', 'm'), t('s.bridge.title'));
+  const or = $('ovRemote');
+  if (or) {
+    or.hidden = PREVIEW || !bridge?.openRemote;
+    or.replaceChildren(icon('monitor', 'm'), 'Remote Control');
+    or.onclick = (e) => { e.stopPropagation(); haptic(); bridge?.openRemote(); };
+  }
   // several paired computers: switch between them here (a USB cable always wins)
   const pcs = pairedPcs();
   $('ovPcs').replaceChildren(...(pcs.length > 1 ? pcs.map((pc) => {

@@ -7,6 +7,7 @@ using Xunit;
 
 namespace PhoneBox.Agent.Tests;
 
+[Collection("Input sinks")]
 public class TrackpadTests : IDisposable
 {
     private readonly List<KeySender.MouseCall> _calls = [];

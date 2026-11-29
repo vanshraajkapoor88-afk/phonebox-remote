@@ -93,6 +93,85 @@ class AgentLink(private val context: Context) {
 
     internal fun activePc(): Pc? = pcs.firstOrNull { it.id == activeId } ?: pcs.firstOrNull()
     internal fun getPinnedFactory(pin: String): SSLSocketFactory = pinnedFactory(pin)
+    internal fun getDeviceId(): String = deviceId
+    internal fun getDeviceModel(): String = deviceModel
+
+    fun isWirelessOnly(): Boolean = prefs.getBoolean("wireless_only", false)
+    fun setWirelessOnly(enabled: Boolean) = prefs.edit().putBoolean("wireless_only", enabled).apply()
+
+    fun isAutoConnectEnabled(): Boolean = prefs.getBoolean("auto_connect", true)
+    fun setAutoConnectEnabled(enabled: Boolean) = prefs.edit().putBoolean("auto_connect", enabled).apply()
+
+    fun isStartInRemoteEnabled(): Boolean = prefs.getBoolean("start_in_remote", false)
+    fun setStartInRemoteEnabled(enabled: Boolean) = prefs.edit().putBoolean("start_in_remote", enabled).apply()
+
+    fun relayUrl(): String = prefs.getString("relay_url", "") ?: ""
+    fun relayRoom(): String = prefs.getString("relay_room", "") ?: ""
+    fun saveRelay(url: String, room: String) = prefs.edit()
+        .putString("relay_url", url.trim())
+        .putString("relay_room", room.trim())
+        .apply()
+
+    /** Saves or updates a wireless/Tailscale computer manually without needing a USB cable. */
+    internal fun saveManualPc(name: String, hosts: List<String>, port: Int, fingerprint: String, token: String): Pc {
+        val cleanFp = fingerprint.lowercase().replace(":", "").replace(" ", "").trim()
+        val existingMacs = pcs.firstOrNull { it.id == cleanFp }?.macs ?: emptyList()
+        val pc = Pc(cleanFp, name.ifBlank { "Laptop" }, mergeHostLists(hosts, emptyList()), port, token.trim(), existingMacs)
+        synchronized(pcsLock) {
+            savePcs(pcs.filter { it.id != pc.id } + pc, pc.id)
+            factory = null
+            preferredHost = 0
+        }
+        return pc
+    }
+
+    /** Merges newly reported Tailscale/LAN hosts into the active paired computer without dropping fallback addresses. */
+    internal fun mergeKnownHosts(freshHosts: List<String>): Boolean = synchronized(pcsLock) {
+        val cur = activePc() ?: return@synchronized false
+        val merged = mergeHostLists(freshHosts, cur.hosts)
+        if (merged == cur.hosts) return@synchronized false
+        val updated = Pc(cur.id, cur.name, merged, cur.port, cur.token, cur.macs)
+        savePcs(pcs.map { if (it.id == cur.id) updated else it }, cur.id)
+        preferredHost = 0
+        true
+    }
+
+    /** Pulls pairing config (Tailscale/LAN hosts, port, pinned cert, token) over the active USB tunnel if attached. */
+    internal fun syncUsbPairingNow(): Boolean = try {
+        val c = usbConnection("/api/pair")
+        c.connectTimeout = 600
+        refreshPairing(c)
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Imports either Settings JSON ("Copy Phone Pairing Config") or a phonebox://pair URI with zero manual typing. */
+    internal fun importPairingPayload(rawText: String): Pair<Boolean, String> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return false to "Nothing to import."
+        val parsed = parsePairingConfigJson(trimmed)
+        if (parsed != null) {
+            saveManualPc(parsed.name, parsed.hosts, parsed.port, parsed.fingerprint, parsed.token)
+            if (parsed.relayUrl.isNotEmpty() || parsed.relayRoom.isNotEmpty()) {
+                saveRelay(parsed.relayUrl, parsed.relayRoom)
+            }
+            setAutoConnectEnabled(true)
+            val routeSummary = (parsed.hosts + listOfNotNull(parsed.relayUrl.takeIf { it.isNotEmpty() })).joinToString(", ")
+            return true to "Auto-paired ${parsed.name} ($routeSummary)."
+        }
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
+        val pairLink = PairLink.parse(uri)
+        if (pairLink != null) {
+            return when (val problem = claim(pairLink)) {
+                null -> {
+                    setAutoConnectEnabled(true)
+                    true to "Auto-paired ${pairLink.pc} via pairing link."
+                }
+                else -> false to "Pairing link found, but ${pairLink.pc} was unreachable (${problem.javaClass.simpleName})."
+            }
+        }
+        return false to "Clipboard has no PhoneBox pairing JSON or pairing link."
+    }
 
     /** The paired computers for the panel: [{"id", "name", "active"}]. */
     fun pcsJson(): String {
@@ -146,14 +225,16 @@ class AgentLink(private val context: Context) {
         fun resume(computer: String) = resumeFor(computer)?.let { mapOf("Last-Event-ID" to it) } ?: emptyMap()
         val wifiPc = activePc()
         var usbRefusal: Stream? = null
-        UsbKey.pin(context)?.let { pin ->
-            usb("GET", path, readTimeoutMs, null, null, resume(pin), pin)?.let { reply ->
-                val attempt = Stream(Route.USB, reply, pin)
-                if (reply.code == 200 || path != "/api/bridge/stream" || wifiPc == null || wifiPc.id == pin) {
-                    route = Route.USB
-                    return attempt
+        if (!isWirelessOnly()) {
+            UsbKey.pin(context)?.let { pin ->
+                usb("GET", path, readTimeoutMs, null, null, resume(pin), pin)?.let { reply ->
+                    val attempt = Stream(Route.USB, reply, pin)
+                    if (reply.code == 200 || path != "/api/bridge/stream" || wifiPc == null || wifiPc.id == pin) {
+                        route = Route.USB
+                        return attempt
+                    }
+                    usbRefusal = attempt
                 }
-                usbRefusal = attempt
             }
         }
         if (wifiPc != null) {
@@ -194,10 +275,12 @@ class AgentLink(private val context: Context) {
     fun request(method: String, pathAndQuery: String, body: ByteArray?, contentType: String?): Reply {
         if (method == "POST" && pathAndQuery == "/api/bridge/clipboard")
             return sendBridgeClipboard(pathAndQuery, body, contentType)
-        usb(method, pathAndQuery, 4000, body, contentType)?.let {
-            route = Route.USB
-            maybePair()
-            return it
+        if (!isWirelessOnly()) {
+            usb(method, pathAndQuery, 4000, body, contentType)?.let {
+                route = Route.USB
+                maybePair()
+                return it
+            }
         }
         wifi(method, pathAndQuery, 4000, body, contentType)?.let {
             route = Route.WIFI
@@ -335,9 +418,12 @@ class AgentLink(private val context: Context) {
         if (hosts.isEmpty()) return null
         // Reuse one socket factory per pinned certificate so HTTPS connections are kept alive between requests.
         val f = factory?.takeIf { it.first == pin }?.second ?: pinnedFactory(pin).also { factory = pin to it }
-        // Start with the address that worked last time.
-        // (preferredHost indexes the active computer's addresses, so another computer neither uses nor sets it)
-        val order = hosts.indices.sortedBy { if (target == null && it == preferredHost) -1 else it }
+        // Prioritize last-working host, then Tailscale (100.64.0.0/10) IPs so off-LAN switches don't stall on dead Wi-Fi IPs.
+        val order = hosts.indices.sortedWith(compareBy(
+            { if (target == null && it == preferredHost) 0 else 1 },
+            { if (RemoteWebSocketClient.classifyHost(hosts[it]) == "Tailscale") 0 else 1 },
+            { it }
+        ))
         for (i in order) {
             try {
                 val c = URL("https://${hosts[i]}:$port$pathAndQuery").openConnection() as HttpsURLConnection
@@ -526,12 +612,12 @@ class AgentLink(private val context: Context) {
         }
     }
 
-    private fun refreshPairing(c: HttpURLConnection) {
+    private fun refreshPairing(c: HttpURLConnection): Boolean {
         // released on every way out, a header read that throws included
-        try { readPairing(c) } finally { c.disconnect() }
+        return try { readPairing(c) } finally { c.disconnect() }
     }
 
-    private fun readPairing(c: HttpURLConnection) {
+    private fun readPairing(c: HttpURLConnection): Boolean {
         c.instanceFollowRedirects = false
         c.connectTimeout = 800
         c.readTimeout = 3000
@@ -539,23 +625,26 @@ class AgentLink(private val context: Context) {
         if (code != 200) {
             // a redirect or error body is not the agent's pairing answer: it must not add or forget a computer
             try { (if (code >= 400) c.errorStream else c.inputStream)?.close() } catch (_: Exception) {}
-            return
+            return false
         }
         val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
         val name = j.optString("pc")
         if (j.optBoolean("enabled")) {
             // add or refresh this computer and make it the active one
             val hosts = j.getJSONArray("hosts")
+            val hostList = (0 until hosts.length()).map { hosts.getString(it) }
             val fingerprint = j.getString("fingerprint")
             val reportedMacs = WakePacket.macsFrom(j.optJSONArray("macs"))
             synchronized(pcsLock) {
                 if (!closed) {
                     // an older agent sends no list: keep the MACs already stored instead of forgetting them
-                    val pc = Pc(fingerprint, name, (0 until hosts.length()).map { hosts.getString(it) }, j.getInt("port"), j.getString("token"),
+                    val pc = Pc(fingerprint, name, mergeHostLists(hostList, emptyList()), j.getInt("port"), j.getString("token"),
                         reportedMacs ?: pcs.firstOrNull { it.id == fingerprint }?.macs ?: emptyList())
                     savePcs(pcs.filter { it.id != pc.id && !(name.isNotEmpty() && it.name == name) } + pc, pc.id)
+                    return true
                 }
             }
+            return false
         } else if (name.isNotEmpty()) {
             // Wi-Fi was turned off on this computer: forget its pairing, keep the others
             synchronized(pcsLock) {
@@ -563,6 +652,7 @@ class AgentLink(private val context: Context) {
                 if (!closed && rest.size != pcs.size) savePcs(rest, rest.firstOrNull { it.id == activeId }?.id ?: rest.firstOrNull()?.id)
             }
         }
+        return false
     }
 
     /**
@@ -720,17 +810,121 @@ class AgentLink(private val context: Context) {
         return SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), SecureRandom()) }.socketFactory
     }
 
+    internal data class ParsedPairingConfig(
+        val name: String,
+        val hosts: List<String>,
+        val port: Int,
+        val fingerprint: String,
+        val token: String,
+        val relayUrl: String,
+        val relayRoom: String,
+    )
+
     companion object {
         // Android pools HTTPS connections by the hostname verifier as well as the socket factory: a new lambda per
         // request means no reuse, and on Android 6 each new TLS connection costs descriptors until the app is killed
         // (#389, #508). Only for the pinned factories: the pinned certificate, not the host name, is the identity.
         private val PINNED_HOSTNAME_VERIFIER = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        private val FINGERPRINT_HEX = Regex("^[0-9a-f]{64}$")
 
         private const val USB_BASE = "https://127.0.0.1:8765"
         /** The agent sends "state" every second, so a silent connection for this long is dead. */
         const val STREAM_READ_TIMEOUT = 8000
         /** The paired computers' preferences. Each AgentLink reads them once, so the clipboard service watches them for changes. */
         const val PAIRING_PREFS = "pairing"
+
+        private fun jsonText(j: JSONObject, key: String): String =
+            if (j.isNull(key)) "" else j.optString(key, "").trim()
+
+        internal fun isTailscaleHost(host: String): Boolean {
+            val parts = host.trim().split('.')
+            if (parts.size == 4) {
+                val b0 = parts[0].toIntOrNull()
+                val b1 = parts[1].toIntOrNull()
+                if (b0 == 100 && b1 != null && b1 in 64..127) return true
+            }
+            return false
+        }
+
+        internal fun prioritizeTailscale(hosts: List<String>): List<String> =
+            hosts.sortedBy { if (isTailscaleHost(it)) 0 else 1 }
+
+        internal fun orderHostsWithLanReachability(hosts: List<String>, port: Int, probeMs: Int = 550): List<String> {
+            val unique = hosts.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (unique.size <= 1) return unique
+            val reachableLan = java.util.Collections.synchronizedList(ArrayList<Pair<String, Long>>())
+            val reachableTailscale = java.util.Collections.synchronizedList(ArrayList<Pair<String, Long>>())
+            val threads = unique.map { h ->
+                Thread {
+                    val t0 = System.nanoTime()
+                    var s: java.net.Socket? = null
+                    try {
+                        s = java.net.Socket()
+                        s.connect(java.net.InetSocketAddress(h, port), probeMs)
+                        val rtt = System.nanoTime() - t0
+                        if (isTailscaleHost(h)) reachableTailscale.add(h to rtt)
+                        else reachableLan.add(h to rtt)
+                    } catch (_: Exception) {
+                    } finally {
+                        try { s?.close() } catch (_: Exception) {}
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            for (t in threads) {
+                try { t.join((probeMs + 150).toLong()) } catch (_: InterruptedException) {}
+            }
+            val ordered = LinkedHashSet<String>()
+            reachableLan.sortedBy { it.second }.forEach { ordered.add(it.first) }
+            reachableTailscale.sortedBy { it.second }.forEach { ordered.add(it.first) }
+            prioritizeTailscale(unique).forEach { ordered.add(it) }
+            return ordered.toList()
+        }
+
+        internal fun mergeHostLists(primary: List<String>, existing: List<String>): List<String> {
+            val combined = LinkedHashSet<String>()
+            for (h in primary) {
+                val clean = h.trim()
+                if (clean.isNotEmpty()) combined.add(clean)
+            }
+            for (h in existing) {
+                val clean = h.trim()
+                if (clean.isNotEmpty()) combined.add(clean)
+            }
+            return prioritizeTailscale(combined.toList()).take(12)
+        }
+
+        internal fun parsePairingConfigJson(raw: String): ParsedPairingConfig? {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{")) return null
+            val j = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+            val token = jsonText(j, "token")
+            if (token.isEmpty()) return null
+
+            val rawHosts = ArrayList<String>()
+            j.optJSONArray("tailscaleIps")?.let { arr ->
+                for (i in 0 until arr.length()) rawHosts.add(arr.optString(i, ""))
+            }
+            j.optJSONArray("hosts")?.let { arr ->
+                for (i in 0 until arr.length()) rawHosts.add(arr.optString(i, ""))
+            }
+            jsonText(j, "host").takeIf { it.isNotEmpty() }?.let { rawHosts.add(it) }
+            val hosts = mergeHostLists(rawHosts, emptyList())
+
+            var fp = jsonText(j, "fingerprint").lowercase().replace(":", "").replace(" ", "")
+            val relayUrl = jsonText(j, "relayUrl")
+            val relayRoom = jsonText(j, "relayRoom")
+            if (hosts.isNotEmpty()) {
+                if (!FINGERPRINT_HEX.matches(fp)) return null
+            } else if (relayUrl.isNotEmpty()) {
+                if (fp.isEmpty()) fp = "0".repeat(64)
+            } else {
+                return null
+            }
+
+            val port = j.optInt("port", 8766).coerceIn(1024, 65535)
+            val name = jsonText(j, "pc").ifBlank { jsonText(j, "name") }.ifBlank { "Laptop" }
+            return ParsedPairingConfig(name, hosts, port, fp, token, relayUrl, relayRoom)
+        }
     }
 }
 

@@ -936,22 +936,15 @@ nav a.on::before { color: var(--accent); }
 
       <div class="card">
         <h3 data-i18n="s.quotas.title">AI quotas &amp; CodexBar</h3>
-        <p class="hint" style="margin:0 0 12px" data-i18n="s.quotas.lead">Choose which AI coding services to track and show on the panel, and configure rotation.</p>
-        <div class="field"><label data-i18n="s.quotas.tracked">Tracked AI services</label>
-          <div class="opts">
-            <label class="check"><input type="checkbox" id="cb_claude"> Claude</label>
-            <label class="check"><input type="checkbox" id="cb_codex"> Codex</label>
-            <label class="check"><input type="checkbox" id="cb_antigravity"> Antigravity</label>
-            <label class="check"><input type="checkbox" id="cb_grok"> Grok</label>
-          </div>
-          <span class="hint" data-i18n="s.quotas.grokHint">Grok uses the Grok CLI sign-in on this computer (grok login). PhoneBox reads that token without refreshing it, and asks Grok only while an enabled page shows Grok quotas.</span>
+        <p class="hint" style="margin:0 0 12px" data-i18n="s.quotas.lead">Choose which AI coding services to track and show on the panel, and configure per-AI options and rotation.</p>
+        <div class="row" style="gap:10px;margin-bottom:10px;flex-wrap:wrap">
+          <input type="text" id="aiQuotaFilter" placeholder="Filter all AIs (e.g. Claude, Codex, Gemini, Cursor, Copilot…)" style="flex:1;min-width:220px">
+          <button type="button" class="btn sm" id="aiEnablePopular">Major AIs</button>
+          <button type="button" class="btn sm" id="aiEnableAll">Enable all</button>
         </div>
-        <div class="field" style="margin-top:10px">
+        <div id="aiQuotaGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:10px;max-height:460px;overflow:auto;padding-right:4px"></div>
+        <div class="field" style="margin-top:12px">
           <label class="check"><input type="checkbox" data-bind="codexBar.rotate"> <span data-i18n="s.quotas.rotate">Rotate providers automatically</span></label>
-        </div>
-        <div class="field" style="margin-top:10px">
-          <label class="check"><input type="checkbox" data-bind="codexBar.codexLiveQuota"> <span data-i18n="s.quotas.codexLive">Read live Codex quotas with the Codex CLI</span></label>
-          <span class="hint" data-i18n="s.quotas.codexLiveProviderHint">Runs codex in the background every few minutes when Codex is selected in the provider list (off by default). The Codex CLI manages its own sign-in and may refresh it.</span>
         </div>
         <div class="row" style="gap:12px;margin-top:10px">
           <div class="field" style="max-width:180px"><label data-i18n="s.quotas.pageSize">Cards at a time</label><input type="number" min="0" max="6" data-bind="codexBar.pageSize" data-type="int"><span class="hint" data-i18n="s.quotas.pageSizeHint">0 = show all</span></div>
@@ -996,6 +989,48 @@ nav a.on::before { color: var(--accent); }
           <div class="field"><label data-i18n="s.wifi.addresses">Addresses offered to the phone</label><div id="lanHosts" class="hint">—</div></div>
         </div>
         <div class="row"><button class="btn primary" id="lanPair" data-i18n="s.wifi.pair">Pair a phone over Wi-Fi</button><button class="btn" id="lanRegen" data-i18n="s.wifi.newKey">New key (unpair phones)</button><span class="hint" id="lanStatus"></span></div>
+      </div>
+      <div class="card" id="remoteAccessCard">
+        <h3>Remote Control, Tailscale &amp; Security</h3>
+        <p class="hint" style="margin:0 0 12px">Wireless TLS WebSocket (<code>/api/remote</code>) for controlling this laptop from anywhere over Tailscale or optional Relay without USB or router port forwarding.</p>
+        <dl id="remoteSummary" style="margin-bottom:12px"></dl>
+        <div class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap">
+          <button type="button" class="btn primary sm" id="remoteCopyPair">Show / Copy Tailscale Pairing Details</button>
+          <button type="button" class="btn sm" id="remoteListApps">Refresh Phone Apps</button>
+          <button type="button" class="btn sm" id="remoteReadScreen">Read Phone Screen</button>
+          <button type="button" class="btn sm" id="remoteStartStream">Start Phone Stream</button>
+          <button type="button" class="btn sm" id="remoteStopStream">Stop Phone Stream</button>
+        </div>
+        <div id="remotePairingBox" hidden style="background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px;font-size:12.5px"></div>
+        <div class="grid2" style="margin-bottom:12px">
+          <div>
+            <b style="font-size:13px">Connected Phone Apps</b>
+            <div id="remoteAppsBox" style="max-height:180px;overflow:auto;margin-top:6px;display:flex;flex-wrap:wrap;gap:6px"><span class="hint">Connect phone over Tailscale / Wi-Fi to load apps.</span></div>
+          </div>
+          <div>
+            <b style="font-size:13px">Phone Screen Stream</b>
+            <div style="margin-top:6px;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center">
+              <img id="remoteScreenImg" alt="Phone screen preview" style="max-width:100%;max-height:220px;display:none;border-radius:6px">
+              <div id="remoteScreenEmpty" class="hint">Screen stream stopped.</div>
+            </div>
+          </div>
+        </div>
+        <div style="background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px">
+          <b style="font-size:13.5px;display:block;margin-bottom:6px">Laptop AI Access from Phone (Antigravity, Ollama &amp; CLIs)</b>
+          <div class="row" style="margin-bottom:6px"><label class="switch"><input type="checkbox" data-bind="remoteAi.enabled"><span></span></label> <span>Allow connected phone to inspect AI sessions and ask laptop AIs</span></div>
+          <div class="row" style="margin-bottom:6px"><label class="switch"><input type="checkbox" data-bind="remoteAi.allowWrites"><span></span></label> <span>Allow confirmed file creation/edits (off = Read-only Q&amp;A mode; never runs shell commands)</span></div>
+          <div class="row" style="margin-bottom:8px"><label class="switch"><input type="checkbox" data-bind="remoteAi.keepAwake"><span></span></label> <span>Vacation Keep-Awake (prevent Windows sleep on AC power while away; display may still turn off)</span></div>
+          <div class="grid2" style="margin-bottom:8px">
+            <div><label style="font-size:12px;display:block;margin-bottom:3px">Workspace Folder (blank = user home)</label><input type="text" data-bind="remoteAi.allowedWorkspace" placeholder="C:\Users\...\project" style="width:100%"></div>
+            <div><label style="font-size:12px;display:block;margin-bottom:3px">Preferred Model (optional)</label><input type="text" data-bind="remoteAi.defaultModel" placeholder="e.g. llama3.2 or gemini-2.5-flash" style="width:100%"></div>
+          </div>
+          <div id="remoteAiTargetsBox" class="hint" style="margin-bottom:6px">Checking laptop AI backends...</div>
+          <p class="hint" style="margin:0">For Antigravity Gemini prompting from your phone, put <code>GEMINI_API_KEY=...</code> inside <code>.env</code> (never saved to config), or use local <b>Ollama</b> / <b>Antigravity Sessions</b> view without any key.</p>
+        </div>
+        <details>
+          <summary style="font-size:13px;font-weight:600">Recent Remote Audit Log</summary>
+          <div id="remoteAuditBox" style="max-height:200px;overflow:auto;margin-top:8px"></div>
+        </details>
       </div>
       <div class="card">
         <h3 data-i18n="s.updates.title">Updates</h3>
@@ -4000,22 +4035,130 @@ function bindForm() {
   $('nbv').textContent = Math.round(cfg.night.brightness * 100) + '%';
 }
 
+const FALLBACK_AI_CATALOG = [
+  { id: 'claude', name: 'Claude', color: '#d97757', icon: '✳', hint: 'Claude Code OAuth or CodexBar', defaultSource: 'auto' },
+  { id: 'codex', name: 'Codex', color: '#e5e7eb', icon: '◎', hint: 'Codex CLI live polling, session logs, or CodexBar', defaultSource: 'auto' },
+  { id: 'antigravity', name: 'Antigravity', color: '#38bdf8', icon: '✦', hint: 'Local Antigravity server, agy CLI, or CodexBar', defaultSource: 'auto' },
+  { id: 'grok', name: 'Grok', color: '#f8fafc', icon: '✶', hint: 'Grok CLI sign-in or CodexBar', defaultSource: 'auto' },
+  { id: 'cursor', name: 'Cursor', color: '#67e8f9', icon: '◆', hint: 'Cursor usage via CodexBar', defaultSource: 'codexbar' },
+  { id: 'copilot', name: 'Copilot', color: '#3b82f6', icon: '◈', hint: 'GitHub Copilot quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'gemini', name: 'Gemini', color: '#60a5fa', icon: '✧', hint: 'Google Gemini quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'windsurf', name: 'Windsurf', color: '#2dd4bf', icon: '〰', hint: 'Windsurf quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'deepseek', name: 'DeepSeek', color: '#6366f1', icon: '◉', hint: 'DeepSeek usage via CodexBar', defaultSource: 'codexbar' },
+  { id: 'perplexity', name: 'Perplexity', color: '#22d3ee', icon: '✳', hint: 'Perplexity usage via CodexBar', defaultSource: 'codexbar' },
+  { id: 'openrouter', name: 'OpenRouter', color: '#a78bfa', icon: '⇄', hint: 'OpenRouter usage via CodexBar', defaultSource: 'codexbar' },
+  { id: 'opencode', name: 'OpenCode', color: '#34d399', icon: '◈', hint: 'OpenCode quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'jetbrains', name: 'JetBrains AI', color: '#f43f5e', icon: '❖', hint: 'JetBrains AI quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'kimi', name: 'Kimi', color: '#fb923c', icon: '◐', hint: 'Kimi quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'minimax', name: 'MiniMax', color: '#f472b6', icon: '◈', hint: 'MiniMax quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'moonshot', name: 'Moonshot', color: '#38bdf8', icon: '☾', hint: 'Moonshot quota via CodexBar', defaultSource: 'codexbar' },
+  { id: 'ollama', name: 'Ollama', color: '#e2e8f0', icon: '◎', hint: 'Ollama usage via CodexBar', defaultSource: 'codexbar' },
+  { id: 'vertexai', name: 'Vertex AI', color: '#34a853', icon: '△', hint: 'Google Vertex AI quota via CodexBar', defaultSource: 'codexbar' },
+];
+let aiCatalogCache = null;
+
 function bindCodexBar() {
-  cfg.codexBar ??= { providers: ['claude', 'codex', 'antigravity', 'grok'], rotate: true, pageSize: 2, rotateInterval: 8 };
+  cfg.codexBar ??= { providers: ['claude', 'codex', 'antigravity', 'grok'], rotate: true, pageSize: 2, rotateInterval: 8, providerOptions: {} };
   if (cfg.codexBar.rotate === undefined) cfg.codexBar.rotate = true;
-  const provs = Array.isArray(cfg.codexBar.providers) ? cfg.codexBar.providers : ['claude', 'codex', 'antigravity', 'grok'];
-  ['claude', 'codex', 'antigravity', 'grok'].forEach((id) => {
-    const el = $('cb_' + id);
-    if (!el) return;
-    el.checked = provs.includes(id);
-    el.onchange = () => {
-      const cur = Array.isArray(cfg.codexBar.providers) ? cfg.codexBar.providers : [];
-      const next = ['claude', 'codex', 'antigravity', 'grok'].filter((x) => x === id ? el.checked : cur.includes(x));
-      if (!next.length) { el.checked = true; toast(t('s.js.keepOneAi'), true); return; }
-      cfg.codexBar.providers = next;
-      changed();
-    };
-  });
+  cfg.codexBar.providerOptions ??= {};
+  if (cfg.codexBar.codexLiveQuota) {
+    cfg.codexBar.providerOptions.codex ??= {};
+    cfg.codexBar.providerOptions.codex.livePolling = true;
+  }
+
+  const renderAiGrid = (catalog) => {
+    const grid = $('aiQuotaGrid');
+    if (!grid) return;
+    const filter = ($('aiQuotaFilter')?.value || '').trim().toLowerCase();
+    const provs = Array.isArray(cfg.codexBar.providers) ? cfg.codexBar.providers : ['claude', 'codex', 'antigravity', 'grok'];
+    const filtered = catalog.filter((item) => !filter || item.name.toLowerCase().includes(filter) || item.id.toLowerCase().includes(filter));
+
+    grid.replaceChildren(...filtered.map((item) => {
+      const opt = cfg.codexBar.providerOptions[item.id] ??= {
+        enabled: provs.includes(item.id),
+        livePolling: item.id === 'codex' ? !!cfg.codexBar.codexLiveQuota : false,
+        showInStatus: true,
+        refreshIntervalSec: 180,
+        sourceMode: item.defaultSource || 'auto',
+      };
+      const tracked = provs.includes(item.id);
+      opt.enabled = tracked;
+
+      const chkTrack = h('input', { type: 'checkbox', checked: tracked, onchange: (e) => {
+        const cur = new Set(Array.isArray(cfg.codexBar.providers) ? cfg.codexBar.providers : []);
+        if (e.target.checked) cur.add(item.id);
+        else cur.delete(item.id);
+        if (!cur.size) { e.target.checked = true; toast(t('s.js.keepOneAi'), true); return; }
+        cfg.codexBar.providers = catalog.map((x) => x.id).filter((id) => cur.has(id));
+        opt.enabled = e.target.checked;
+        changed();
+      } });
+
+      const chkStatus = h('input', { type: 'checkbox', checked: opt.showInStatus !== false, onchange: (e) => {
+        opt.showInStatus = e.target.checked;
+        changed();
+      } });
+
+      const chkLive = h('input', { type: 'checkbox', checked: !!opt.livePolling, onchange: (e) => {
+        opt.livePolling = e.target.checked;
+        if (item.id === 'codex') cfg.codexBar.codexLiveQuota = e.target.checked;
+        changed();
+      } });
+
+      const selSource = h('select', { style: { fontSize: '12px', padding: '4px 6px' }, onchange: (e) => {
+        opt.sourceMode = e.target.value;
+        changed();
+      } },
+        h('option', { value: 'auto', selected: (opt.sourceMode || 'auto') === 'auto' }, 'Auto'),
+        h('option', { value: 'local', selected: opt.sourceMode === 'local' }, 'Local / Native'),
+        h('option', { value: 'codexbar', selected: opt.sourceMode === 'codexbar' }, 'CodexBar CLI')
+      );
+
+      const numInt = h('input', { type: 'number', min: 30, max: 3600, value: opt.refreshIntervalSec || 180, style: { width: '78px', fontSize: '12px', padding: '4px 6px' }, onchange: (e) => {
+        opt.refreshIntervalSec = Math.max(30, Math.min(3600, parseInt(e.target.value || '180', 10) || 180));
+        changed();
+      } });
+
+      return h('div', { style: { background: 'var(--panel-2)', border: '1px solid var(--line)', borderRadius: '12px', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '7px' } },
+        h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } },
+          h('label', { class: 'check', style: { fontWeight: '600' } }, chkTrack, h('span', { style: { color: item.color || 'inherit' } }, item.icon || '●'), ' ', item.name),
+          h('code', { style: { fontSize: '11px' } }, item.id)
+        ),
+        h('div', { class: 'hint', style: { fontSize: '11.5px', lineHeight: '1.35' } }, item.hint || ''),
+        h('div', { class: 'row', style: { gap: '10px', flexWrap: 'wrap', fontSize: '12px' } },
+          h('label', { class: 'check' }, chkLive, ' Live CLI'),
+          h('label', { class: 'check' }, chkStatus, ' Clock status')
+        ),
+        h('div', { class: 'row', style: { gap: '8px', alignItems: 'center', fontSize: '12px' } },
+          h('span', { class: 'hint' }, 'Source:'), selSource,
+          h('span', { class: 'hint' }, 'Sec:'), numInt
+        )
+      );
+    }));
+  };
+
+  if ($('aiQuotaFilter')) $('aiQuotaFilter').oninput = () => renderAiGrid(aiCatalogCache || FALLBACK_AI_CATALOG);
+  if ($('aiEnablePopular')) $('aiEnablePopular').onclick = () => {
+    cfg.codexBar.providers = ['claude', 'codex', 'antigravity', 'grok', 'cursor', 'copilot', 'gemini'];
+    renderAiGrid(aiCatalogCache || FALLBACK_AI_CATALOG);
+    changed();
+  };
+  if ($('aiEnableAll')) $('aiEnableAll').onclick = () => {
+    const cat = aiCatalogCache || FALLBACK_AI_CATALOG;
+    cfg.codexBar.providers = cat.map((x) => x.id);
+    renderAiGrid(cat);
+    changed();
+  };
+
+  renderAiGrid(aiCatalogCache || FALLBACK_AI_CATALOG);
+  if (!aiCatalogCache) {
+    fetch('/api/quotas').then((r) => r.ok ? r.json() : null).then((data) => {
+      if (Array.isArray(data?.catalog) && data.catalog.length) {
+        aiCatalogCache = data.catalog;
+        renderAiGrid(aiCatalogCache);
+      }
+    }).catch(() => {});
+  }
 }
 
 async function searchCity() {
@@ -4139,6 +4282,7 @@ function fillDefaults() {
   cfg.libreHardwareMonitorPort ??= 8085;
   cfg.pages = fitPages(cfg.pages); cfg.shortcuts ??= []; cfg.rules ??= []; cfg.display ??= {}; cfg.display.wallpaper ??= { dim: 45, blur: 0 }; cfg.night = { enabled: true, start: '00:30', end: '07:30', brightness: 0.02, ...cfg.night }; cfg.weather ??= {}; cfg.weather.unit ??= 'celsius'; cfg.weather.model ??= ''; cfg.photos ??= { source: 'folder', folder: '', subfolders: true, immichUrl: '', immichKey: '', immichAlbum: '', immichAlbumName: '' }; cfg.lan ??= { enabled: false, port: 8766 }; cfg.updates ??= { auto: true, repo: 'ersinkoc/phonebox' }; cfg.claude ??= { phoneApprovals: true, timeoutSec: 90, onlyWhenAway: false, shareSessionTitles: false, shareConversation: false, watchWsl: false }; cfg.claude.extraCredentialDirs ??= []; cfg.opencode ??= { phoneApprovals: false, timeoutSec: 90, onlyWhenAway: false, alwaysCountdownSec: 10, watchWsl: false, shareSessionTitles: false, sessions: false };
   cfg.codexBar ??= { providers: ['claude', 'codex', 'antigravity', 'grok'], rotate: true, pageSize: 2, rotateInterval: 8 };
+  cfg.remoteAi = { enabled: true, allowWrites: false, allowedWorkspace: '', defaultModel: '', keepAwake: false, ...cfg.remoteAi };
   for (const [k, v] of Object.entries({ language: 'auto', hour12: false, idleReturnSec: 90, switchCountdownSec: 3, touchGraceSec: 20, minDwellSec: 15, holdMaxMin: 30, keepAwake: true, openOnConnect: true,
     showSeconds: true, weekStart: 'monday', vibrate: true, finishToast: true, finishSound: false, approvalSound: false, finishSoundVolume: 70, volumeKeys: true, artTint: true, nightWhenUnreachable: false, unreachableNightDelayMin: 5, proximityWake: true, orientation: 'landscape', tabletRows: false, theme: 'default', accent: '#2dd4bf' })) cfg.display[k] ??= v;
   cfg.charge ??= { enabled: false, min: 50, max: 80, method: 'ha' };
@@ -4388,11 +4532,111 @@ function route() {
   fitLeads();
 }
 window.addEventListener('hashchange', route);
+async function sendPhoneRemoteAction(payload) {
+  try {
+    const r = await fetch('/api/remote/phone-action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const j = await r.json().catch(() => ({}));
+    if (j.ok === false) toast(j.error || j.output || 'Phone did not respond', true);
+    else toast(j.output || 'Done');
+    loadRemoteStatus();
+    return j;
+  } catch (e) { toast(e.message || 'Failed', true); }
+}
+
+async function loadRemoteStatus() {
+  if (!$('remoteSummary')) return;
+  try {
+    const r = await fetch('/api/remote/status');
+    if (!r.ok) return;
+    const d = await r.json();
+    const clients = d.clients || [];
+    const clientLine = clients.length
+      ? clients.map((c) => `${c.model} (${c.route} · ${c.remoteIp})`).join(', ')
+      : 'Waiting for wireless phone connection';
+    $('remoteSummary').replaceChildren(
+      h('dt', {}, 'Wireless Port'), h('dd', {}, d.listeningPort ? `HTTPS/WSS :${d.listeningPort}` : 'Disabled (restart after enabling)'),
+      h('dt', {}, 'Tailscale IPs'), h('dd', {}, (d.tailscaleIps && d.tailscaleIps.length) ? d.tailscaleIps.join(', ') : 'Not detected (install/start Tailscale)'),
+      h('dt', {}, 'Relay'), h('dd', {}, d.relayUrlConfigured ? d.relayStatus : 'Off (using direct Tailscale / Wi-Fi)'),
+      h('dt', {}, 'Vacation Keep-Awake'), h('dd', {}, d.keepAwake ? 'Active (stays awake on AC)' : 'Off'),
+      h('dt', {}, 'Connected Clients'), h('dd', {}, clientLine),
+      h('dt', {}, '.env & Audit Log'), h('dd', {}, `${d.envFile} · ${d.auditLogPath}`)
+    );
+
+    if ($('remoteAiTargetsBox')) {
+      try {
+        const aiRes = await fetch('/api/remote/ai/status');
+        if (aiRes.ok) {
+          const ai = await aiRes.json();
+          const targets = (ai.targets || []).map((t) => `${t.name}: ${t.available ? 'Ready' : t.detail}`);
+          const sess = (ai.sessions || []).length;
+          $('remoteAiTargetsBox').textContent = `Targets -> ${targets.join(' | ')} · Active AI Sessions: ${sess} · Antigravity Desktop: ${ai.antigravityDesktopRunning ? 'Running' : 'Stopped'}`;
+        }
+      } catch (_) {}
+    }
+
+    const appsBox = $('remoteAppsBox');
+    const apps = d.phoneApps || [];
+    if (apps.length) {
+      appsBox.replaceChildren(...apps.map((a) => h('button', { type: 'button', class: 'btn sm', onclick: () => sendPhoneRemoteAction({ action: 'launch_app', packageName: a.pkg }) }, a.label || a.pkg)));
+    }
+
+    const img = $('remoteScreenImg');
+    const empty = $('remoteScreenEmpty');
+    if (d.hasScreenFrame) {
+      img.src = '/api/remote/phone-screen?t=' + Date.now();
+      img.style.display = 'inline-block';
+      empty.hidden = true;
+    } else {
+      img.style.display = 'none';
+      empty.hidden = false;
+    }
+
+    const auditBox = $('remoteAuditBox');
+    const rows = d.audit || [];
+    if (!rows.length) {
+      auditBox.replaceChildren(h('span', { class: 'hint' }, 'No remote actions recorded yet.'));
+    } else {
+      auditBox.replaceChildren(h('table', { class: 'items' }, h('tbody', {}, ...rows.map((e) =>
+        h('tr', {},
+          h('td', { style: { whiteSpace: 'nowrap', fontSize: '11.5px' } }, (e.timestamp || '').replace('T', ' ').slice(0, 19)),
+          h('td', {}, h('code', {}, e.route + ' · ' + e.outcome)),
+          h('td', { class: 'val' }, `${e.action}: ${e.detail}`)
+        )
+      ))));
+    }
+  } catch (_) {}
+}
+
+if ($('remoteCopyPair')) $('remoteCopyPair').onclick = async () => {
+  try {
+    const r = await fetch('/api/remote/pairing');
+    if (!r.ok) throw new Error('Could not read pairing info');
+    const p = await r.json();
+    const box = $('remotePairingBox');
+    box.hidden = false;
+    const hostList = (p.tailscaleIps?.length ? p.tailscaleIps : p.hosts || []).join(', ');
+    box.replaceChildren(
+      h('div', {}, h('b', {}, 'Host(s) / Tailscale IP: '), h('code', {}, hostList || 'none'), '  ', h('b', {}, 'Port: '), h('code', {}, String(p.port))),
+      h('div', { style: { marginTop: '4px' } }, h('b', {}, 'Cert SHA-256: '), h('code', {}, p.fingerprint)),
+      h('div', { style: { marginTop: '4px' } }, h('b', {}, 'Bearer Token: '), h('code', {}, p.token)),
+      p.relayUrl ? h('div', { style: { marginTop: '4px' } }, h('b', {}, 'Relay URL: '), h('code', {}, p.relayUrl), ' (Room: ', h('code', {}, p.relayRoom), ')') : null
+    );
+  } catch (e) { toast(e.message || 'Failed', true); }
+};
+if ($('remoteListApps')) $('remoteListApps').onclick = () => sendPhoneRemoteAction({ action: 'list_apps' });
+if ($('remoteReadScreen')) $('remoteReadScreen').onclick = async () => {
+  const j = await sendPhoneRemoteAction({ action: 'read_screen' });
+  if (j?.output) alert(j.output);
+};
+if ($('remoteStartStream')) $('remoteStartStream').onclick = () => sendPhoneRemoteAction({ action: 'start_stream' });
+if ($('remoteStopStream')) $('remoteStopStream').onclick = () => sendPhoneRemoteAction({ action: 'stop_stream' });
+
 route();
 applyLanguageUi(window.PhoneBoxI18n?.getPref() || 'auto');
 fitLeads();
 load();
-setInterval(loadInfo, 5000);
+loadRemoteStatus();
+setInterval(() => { loadInfo(); loadRemoteStatus(); }, 5000);
 </script>
 </body>
 </html>

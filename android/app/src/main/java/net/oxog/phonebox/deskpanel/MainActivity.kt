@@ -417,8 +417,15 @@ class MainActivity : Activity(), SensorEventListener {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        RemoteWebSocketClient.init(applicationContext)
         link = AgentLink(this)
+        RemoteAutoConnectService.sync(applicationContext)
+        if (shouldRedirectToRemote(intent)) {
+            startActivity(Intent(this, RemoteControlActivity::class.java))
+            finish()
+            return
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         stream = AgentStream(link) { event, data ->
             markHostAnswer()   // a beat on the live stream is proof of life too
             val js = "window.onAgentStream && window.onAgentStream(${JSONObject.quote(event)}, ${JSONObject.quote(data)})"
@@ -490,8 +497,19 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (shouldRedirectToRemote(intent)) {
+            startActivity(Intent(this, RemoteControlActivity::class.java))
+            finish()
+            return
+        }
         standbyNoteAgentWake(intent)
         handlePairingLink(intent)
+    }
+
+    private fun shouldRedirectToRemote(intent: Intent?): Boolean {
+        if (intent?.getBooleanExtra(RemoteAutoConnectService.EXTRA_FORCE_PANEL, false) == true) return false
+        if (intent?.action == RemoteAutoConnectService.ACTION_OPEN_REMOTE) return true
+        return AgentLink.PairLink.parse(intent?.data) == null && link.isStartInRemoteEnabled()
     }
 
     /** A pairing link from the computer's QR code (Settings › Wi-Fi › Pair a phone over Wi-Fi): ask, then pair. */
@@ -693,7 +711,7 @@ class MainActivity : Activity(), SensorEventListener {
         PhoneMediaMonitor.onChange = null
         dictation.cancel(0) // the microphone is never left open behind another app or a dark screen
         sensors?.unregisterListener(this)
-        stream.stop()
+        if (::stream.isInitialized) stream.stop()
         // WebView.onPause() leaves JavaScript running: tell the panel to stop polling and refreshing while nobody sees it
         if (hasWeb) {
             web.evaluateJavascript("window.onAppPause && window.onAppPause(true)", null)
@@ -714,9 +732,11 @@ class MainActivity : Activity(), SensorEventListener {
         standbyProbes.shutdownNow()
         dictation.cancel(0)
         sensors?.unregisterListener(this)
-        stream.stop()
-        link.trackpadSocket.close()
-        link.close()
+        if (::stream.isInitialized) stream.stop()
+        if (::link.isInitialized) {
+            link.trackpadSocket.close()
+            link.close()
+        }
         if (hasWeb) {
             (web.parent as? ViewGroup)?.removeView(web) // a WebView must be detached before destroy()
             web.destroy()
@@ -930,6 +950,20 @@ class MainActivity : Activity(), SensorEventListener {
         fun openBridge(key: String) {
             if (!ok(key)) return
             runOnUiThread { startActivity(Intent(this@MainActivity, BridgeActivity::class.java)) }
+        }
+
+        /** Opens the wireless Remote Control, Tailscale, App Launcher & Accessibility screen. */
+        @JavascriptInterface
+        fun openRemote(key: String) {
+            if (!ok(key)) return
+            runOnUiThread { startActivity(Intent(this@MainActivity, RemoteControlActivity::class.java)) }
+        }
+
+        /** Current wireless remote WebSocket state as JSON for the panel's status strip. */
+        @JavascriptInterface
+        fun remoteState(key: String): String {
+            if (!ok(key)) return "{}"
+            return RemoteWebSocketClient.snapshot.toJson()
         }
 
         /**

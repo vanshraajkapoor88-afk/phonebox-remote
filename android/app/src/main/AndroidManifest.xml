@@ -16,9 +16,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Dictation widget only: asked for the first time its microphone button is tapped -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Screen streaming foreground service (MediaProjection) on Android 14+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <!-- Android 11+: the speech recognizer has to be visible to the app (Dictation widget) -->
     <queries>
+        <package android:name="com.tailscale.ipn" />
         <!-- the apps that can be switched on for the Mac (launchable apps only; no all-packages permission) -->
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -92,6 +95,13 @@
             android:name=".BridgeActivity"
             android:exported="false"
             android:label="@string/bridge_title"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- Wireless remote control, Tailscale/Relay setup, phone app launcher, Accessibility & screen stream -->
+        <activity
+            android:name=".RemoteControlActivity"
+            android:exported="false"
+            android:label="PhoneBox Remote"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <!-- What a long press on the Send to Mac tile opens. Android sends a tile's long press to the one activity of the app
@@ -198,5 +208,57 @@
             </intent-filter>
             <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
         </service>
+
+        <!-- Background auto-connect foreground service for wireless Tailscale / Wi-Fi / Relay laptop control -->
+        <service
+            android:name=".RemoteAutoConnectService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Maintains the encrypted wireless connection to the paired PC when Auto-Connect is enabled" />
+        </service>
+
+        <!-- Restarts RemoteAutoConnectService after device boot or upgrade when Auto-Connect is enabled -->
+        <receiver android:name=".RemoteBootReceiver" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Quick Settings tile ("PhoneBox Remote"): opens portrait Remote Control directly in 1 tap -->
+        <service
+            android:name=".RemoteControlTile"
+            android:enabled="@bool/quick_settings_tile"
+            android:exported="true"
+            android:icon="@drawable/ic_tile"
+            android:label="PhoneBox Remote"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            tools:targetApi="n">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
+        </service>
+
+        <!-- AccessibilityService: user-enabled gesture (tap/swipe) & on-demand screen reading -->
+        <service
+            android:name=".PhoneAccessibilityService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Foreground MediaProjection service for screen streaming -->
+        <service
+            android:name=".PhoneScreenStreamService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

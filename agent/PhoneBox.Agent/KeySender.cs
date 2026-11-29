@@ -23,6 +23,8 @@ public static class KeySender
 
     internal record struct MouseCall(string Action, int Dx, int Dy, int Delta);
     internal static Action<MouseCall>? TestMouseSink;
+    internal static Action<string>? TestKeySink;
+    internal static Func<string, bool>? TestTypeSink;
 
     private static readonly string[] Modifiers = ["ctrl", "shift", "alt", "win"];
 
@@ -153,6 +155,7 @@ public static class KeySender
     /// <summary>Presses one parsed combo; false when Windows took none or only part of the input.</summary>
     public static bool SendCombo(List<string> combo)
     {
+        if (TestKeySink is not null) { TestKeySink(string.Join("+", combo)); return true; }
         var keys = combo.Select(k => (Vk: WinVk(k), Extended: WinExtended(k))).ToList();
         var inputs = new List<INPUT>();
         foreach (var (vk, ext) in keys) inputs.Add(Key(vk, false, ext));
@@ -165,6 +168,7 @@ public static class KeySender
     /// <summary>Types the text; false when Windows took none or only part of the input (SendInput doesn't wait).</summary>
     public static bool TryTypeText(string text, CancellationToken ct)
     {
+        if (TestTypeSink is not null) return TestTypeSink(text);
         var inputs = new List<INPUT>();
         foreach (var ch in text.Replace("\r\n", "\n"))
         {
@@ -213,12 +217,22 @@ public static class KeySender
     private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
     private const uint MOUSEEVENTF_HWHEEL = 0x01000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
 
     private static INPUT MouseInput(int dx, int dy, uint mouseData, uint flags) => new()
     {
         type = INPUT_MOUSE,
         u = new InputUnion { mi = new MOUSEINPUT { dx = dx, dy = dy, mouseData = mouseData, dwFlags = flags } },
     };
+
+    public static void MouseMoveNormalized(double nx, double ny)
+    {
+        var ax = (int)Math.Round(Math.Clamp(nx, 0.0, 1.0) * 65535.0);
+        var ay = (int)Math.Round(Math.Clamp(ny, 0.0, 1.0) * 65535.0);
+        if (TestMouseSink is not null) { TestMouseSink(new MouseCall("moveAbs", ax, ay, 0)); return; }
+        INPUT[] inputs = [MouseInput(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)];
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+    }
 
     public static void MouseMove(int dx, int dy)
     {
@@ -280,6 +294,7 @@ public static class KeySender
     /// <summary>Presses one parsed combo; false when xdotool, wtype or ydotool failed (macOS throws when it refuses).</summary>
     public static bool SendCombo(List<string> combo)
     {
+        if (TestKeySink is not null) { TestKeySink(string.Join("+", combo)); return true; }
         if (OperatingSystem.IsMacOS()) { MacKeystroke(combo); return true; }
         var x = string.Join("+", combo.Select(k => k switch
         {
@@ -410,6 +425,7 @@ public static class KeySender
     /// </summary>
     public static bool TryTypeText(string text, CancellationToken ct)
     {
+        if (TestTypeSink is not null) return TestTypeSink(text);
         var timeout = TimeSpan.FromMilliseconds(3000 + 20L * text.Length);
         ToolRun Run(string tool, params string[] args) => RunTool(tool, args, timeout, ct).Run;
         if (OperatingSystem.IsMacOS())
@@ -529,6 +545,13 @@ public static class KeySender
                 FlushUnixMove();
             }
         });
+    }
+
+    public static void MouseMoveNormalized(double nx, double ny)
+    {
+        var ax = (int)Math.Round(Math.Clamp(nx, 0.0, 1.0) * 65535.0);
+        var ay = (int)Math.Round(Math.Clamp(ny, 0.0, 1.0) * 65535.0);
+        if (TestMouseSink is not null) { TestMouseSink(new MouseCall("moveAbs", ax, ay, 0)); return; }
     }
 
     public static void MouseClick()

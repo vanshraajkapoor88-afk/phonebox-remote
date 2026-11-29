@@ -54,6 +54,22 @@ PhoneBox pairs a full-screen **Android app** with a small **desktop agent**. Bui
 visual editor: **137 widgets**, **30 templates**, multiple pages and a live preview. Connect several phones with
 their own layouts, or switch one phone between paired computers.
 
+> **Upstream Credit & License:** This project (`phonebox-remote`) is built on top of the open-source **[PhoneBox](https://github.com/ersinkoc/phonebox)** repository by [ersinkoc](https://github.com/ersinkoc) (`MIT` License, base `v0.9.31`). All original PhoneBox widgets, panel layouts, USB/LAN sync, and MIT licensing are preserved, with major extensions below for wireless long-distance remote laptop access.
+
+## Additions, Changes & Benefits (vs. Upstream PhoneBox)
+
+| What Was Added / Changed | Key Implementation Files | Benefits |
+|---|---|---|
+| **Wireless & Long-Distance Access (No USB Required)** | `RemoteSocketHandler.cs`, `RemoteWebSocketClient.kt`, `RemoteRelayClient.cs`, `relay/server.js`, `Lan.cs` | Control your laptop from anywhere over **Wi-Fi**, **4G/5G via Tailscale WireGuard (`100.x.y.z`)**, or the optional **Node.js `wss://` Relay** fallback — no USB cable or router port-forwarding needed. |
+| **Smart Auto-Connect & Self-Recovery** | `AgentLink.kt`, `RemoteAutoConnectService.kt`, `RemoteBootReceiver.kt`, `RemoteControlTile.kt`, `TailscaleWatchdogService.cs` | Probes saved LAN/hotspot and Tailscale IPs in parallel (`orderHostsWithLanReachability`) to pick fast local Wi-Fi first and fail over to Tailscale when away; stays connected across network changes and phone reboots, adds **Auto-Pair** + **Open directly to Remote** + Quick Settings tile, and runs a Windows `10s–30s` `TailscaleWatchdogService` (`tailscale up --unattended`) plus 1-tap **Start Tailscale VPN / Always-On VPN** guidance. |
+| **Vacation Mode: Live Screen, Cursor Trackpad & Keep-Awake** | `RemoteDesktopService.cs`, `KeepAwakeService.cs`, `KeySender.cs`, `RemoteControlActivity.kt` | Prevents automatic Windows Sleep while plugged in (while letting the screen turn off), streams DPI-aware JPEG desktop previews with a cursor overlay + **Zoom 2.5x**, adds a precision **Cursor Trackpad**, **← ↑ ↓ →** fine nudge buttons, **Left / 2x / R-Click / Hold Drag**, text typing & special keys, and **2-step confirmed Restart / Shutdown**. |
+| **Tailscale Mobile MTU Reliability Fix** | `RemoteSocketHandler.cs`, `RemoteWebSocketClient.kt`, `RemoteControlActivity.kt` | Splits large WebSocket frames (`> 820` bytes server→phone, `> 760` bytes phone→server via RFC 6455 continuation chunks) and adapts Live Screen resolution (`560px–600px` on Tailscale vs `800px` on Wi-Fi) so mobile carrier IPv6 CLAT MTU ceilings never drop Live Screen frames. |
+| **Remote Laptop AI Access & All-AI Quotas** | `RemoteAiService.cs`, `remote_ai.py`, `QuotaMonitor.cs`, `settings.html`, `widgets.json` | Ask multi-turn questions (`conversationId` + **New Chat**) to **Antigravity**, **Ollama**, **Claude**, **Codex**, or **Gemini** from your phone (read-only by default; file writes gated by a Settings switch + 2-step phone confirmation), plus configurable quota tracking across all AI providers. |
+| **Phone App Launcher & Accessibility / Screen Stream** | `AppLauncherManager.kt`, `PhoneAccessibilityService.kt`, `PhoneScreenStreamService.kt`, `WindowsAppLauncher.cs` | Search and launch installed Android apps, trigger accessibility tap/swipe/screen-read gestures, or stream on-demand phone screen frames to your laptop dashboard. |
+| **Security & Custom Build Update Protection** | `EnvConfig.cs`, `RemoteAuditLogger.cs`, `RemoteCommandService.cs`, `UpdateService.cs`, `Program.cs` | Enforces per-device Bearer token auth + pinned ECDSA TLS, blocks unsafe shell chaining/raw shells, requires 60s device-matched confirmation for destructive commands, redacts typed text in `remote-actions.log`, and disables upstream `ersinkoc/phonebox` overwrites so custom features cannot be wiped out. |
+
+See [Wireless Remote Control, Tailscale & Long-Distance Access](#wireless-remote-control-tailscale--long-distance-access) below for architecture details, `.env` setup, and verification steps.
+
 ## What you can do
 
 | Use it for | What appears on the phone |
@@ -207,6 +223,104 @@ services for weather, quotas, GitHub and other data, and the agent checks GitHub
 Supported public feeds can fall back through the agent over USB when the phone has no internet.
 The [privacy policy](PRIVACY.md) lists outbound connections and how to disable them.
 Read the [security details](docs/GUIDE.md#security--privacy). To report a vulnerability, follow [SECURITY.md](SECURITY.md).
+
+## Wireless Remote Control, Tailscale & Long-Distance Access
+
+This fork extends PhoneBox so you can control your Windows laptop from your Android phone **without a USB cable**, both on the same Wi-Fi and over mobile data / anywhere on the internet, plus per-AI quota options across **all** supported AIs (not only Codex).
+
+### What Changed (Simple Overview)
+
+- **No USB required:** Instead of relying on USB ADB port forwarding (`127.0.0.1`), the laptop listens over TLS on port `8766` (`.env` / LAN / Tailscale) and exposes a persistent bidirectional WebSocket at `/api/remote`. The Android app has a **Wireless-only (no USB)** mode and auto-reconnects if your Wi-Fi or mobile signal drops.
+- **Reachable anywhere via Tailscale (recommended):** [Tailscale](https://tailscale.com/) creates a private encrypted WireGuard mesh network between your laptop and phone (both receive private `100.x.y.z` IPs). No router port forwarding is ever opened.
+- **Optional Node.js Relay fallback (`relay/`):** If your college/campus Wi-Fi blocks peer-to-peer VPN traffic, run `relay/server.js` on any small cloud host with `wss://`. Both your laptop and your phone connect **outward** to the relay instead of opening inbound ports at home.
+- **Full phone + laptop control (`RemoteControlActivity`):** Tap **Remote** from the PhoneBox overview (or **Remote Setup** if offline) to send whitelisted laptop commands and quick actions (`help`, `sysinfo`, `vol up/down`, `media play-pause`, `open-app`, `apps`, etc.), launch any installed app on your phone (`AppLauncherManager`), or optionally enable `PhoneAccessibilityService` (tap, swipe, read screen) and `PhoneScreenStreamService` (`MediaProjection` screen frames).
+- **All-AI Quota Options:** Settings (`http://127.0.0.1:8765`) now includes a searchable **All AIs** card (`codex`, `claude`, `antigravity`, `grok`, `cursor`, `copilot`, `gemini`, `windsurf`, `deepseek`, `ollama`, and more) with per-AI `SourceMode`, `LivePolling`, `RefreshIntervalSec`, and `ShowInStatus`.
+- **Laptop AI Access from Phone (`RemoteAiService` + `remote_ai.py`):** Open the **Laptop AI Access** card inside **Remote** on your phone to inspect active **Antigravity** and local AI sessions, or send multi-turn prompts (`conversationId` preserved automatically per device, with **New Chat** to reset) to **Antigravity** (`google-antigravity` Python SDK with optional `GEMINI_API_KEY` in `.env`), local **Ollama** (`127.0.0.1:11434`), or installed CLI tools (`claude`, `codex`, `gemini`). Runs in **read-only Q&A mode** by default (`RUN_COMMAND` is never granted to remote prompts; file edits require toggling Settings + 2-step phone confirmation).
+- **Vacation Mode — Live Laptop Screen, Mouse/Keyboard & Keep-Awake (`KeepAwakeService` + `RemoteDesktopService`):**
+  - **Vacation Keep-Awake (`PHONEBOX_KEEP_AWAKE=true`):** Toggle in `.env`, Settings (`http://127.0.0.1:8765`), or your phone's **Remote** screen to prevent automatic Windows Sleep while plugged in (using `SetThreadExecutionState`) while still allowing **Screen Off** to turn off the display.
+  - **Live Laptop Screen, Cursor Trackpad & Input:** View DPI-accurate desktop JPEG frames with a visible Windows cursor ring (plus **Zoom 2.5x** around the cursor), glide the **Cursor Trackpad** or **← ↑ ↓ →** fine nudge buttons to aim onto tiny web links, tap or click (**Left Click**, **2x Click**, **R-Click**, **Hold Drag**), type text (plaintext redacted from `remote-actions.log`), scroll, send special keys (`Enter`, `Esc`, `Tab`, `Bksp`, `Win`, `Alt+Tab`), and trigger 2-step confirmed `Restart` or `Shutdown`. Over Tailscale, frames adaptively scale (`560px`–`600px`) and split into paced `820`-byte WebSocket chunks (with RFC 6455 continuation chunks from Android) so mobile carrier IPv6 CLAT MTU ceilings never drop live screen updates.
+  - **Zero-Hassle Auto-Connect (`RemoteAutoConnectService` + `TailscaleWatchdogService` + `RemoteControlTile`):** Once paired, PhoneBox probes LAN/hotspot and Tailscale IPs in parallel (`orderHostsWithLanReachability`) to connect over local Wi-Fi/hotspot instantly when on the same network and fails over to Tailscale or Relay when away; on Windows, `TailscaleWatchdogService` checks every `10s–30s` and automatically runs `tailscale up --unattended` if Tailscale disconnects. Includes phone-reboot resume (`RemoteBootReceiver`), home-screen shortcut, Quick Settings tile, and 1-tap **Start Tailscale VPN / Enable Always-On VPN** guidance.
+  - **Windows 11 Home Lock-Screen Note:** Windows Secure Desktop (`Winlogon`) blocks user-mode apps from reading the screen or injecting keystrokes while locked, and Windows 11 Home does not include an incoming RDP server. To sign into the Windows password/PIN screen after a remote reboot, pair PhoneBox with a system-service companion such as **RustDesk** (installed as a Windows Service) or **Chrome Remote Desktop**, then use PhoneBox once signed in.
+
+### Security Guarantees
+
+1. **Token authentication on every request:** Unauthenticated WebSocket/HTTP calls are rejected (`401` / `Denied`). Tokens live in `.env` or PhoneBox private settings — never hardcoded in source code.
+2. **Encrypted traffic:** Tailscale connections are encrypted end-to-end by WireGuard plus PhoneBox's pinned ECDSA certificate (`wss://`).
+3. **Whitelisted commands & 2-step confirmation:** Chaining characters (`&`, `|`, `;`, `>`, `<`, `` ` ``, `$`) and raw shells (`powershell`, `cmd`, `bash`) are blocked. Dangerous actions (`shutdown`, `restart`, `kill`, `delete`) require a 60-second device-matched confirmation prompt before running.
+4. **Audit logging:** Every connection attempt, rejected token, command, confirmation, and outcome is appended to `%LOCALAPPDATA%\PhoneBox\remote-actions.log` (or `PHONEBOX_AUDIT_LOG` in `.env`) and shown in the settings dashboard.
+
+---
+
+### Setup Guide
+
+#### 1. Laptop Setup
+
+1. Copy `.env.example` to `.env` (in the repo root or `%APPDATA%\PhoneBox\.env`):
+   - Leave `PHONEBOX_REMOTE_TOKEN` blank on first run to auto-generate a 256-bit random token, or paste your own strong random secret.
+   - Leave `PHONEBOX_TAILSCALE_IP` blank to auto-detect `100.64.0.0/10` Tailscale + local Wi-Fi IPs, or set it explicitly.
+2. Never commit `.env` or `remote-actions.log` (`.gitignore` already excludes `.env`, `.env.*`, `remote-actions.log`, and `relay/node_modules/`).
+3. Start the desktop agent:
+   ```powershell
+   dotnet run --project agent\PhoneBox.Agent\PhoneBox.Agent.csproj
+   ```
+4. Open the local dashboard in your browser at `http://127.0.0.1:8765` and check the **Remote Control, Tailscale & Security** card:
+   - Click **Copy Phone Pairing Config** (copies your wireless port, TLS SHA-256 fingerprint, Tailscale/LAN IPs, and token) or use a one-time pairing code.
+
+#### 2. Tailscale Setup (Recommended for Anywhere Access)
+
+1. Install **Tailscale** on your Windows laptop and from the Google Play Store on your Android phone.
+2. Sign in to **both** devices using the same Tailscale account.
+3. Verify your laptop has a `100.x.y.z` Tailscale IP (`tailscale ip -4`, or check the **Remote Control, Tailscale & Security** card at `http://127.0.0.1:8765`).
+4. Do **not** forward ports on your Wi-Fi router; Tailscale handles NAT traversal privately.
+
+#### 3. Phone App Setup (Android)
+
+1. Build the Android APK (or use Android Studio):
+   ```powershell
+   cd android
+   .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+   ```
+   Install `android\app\build\outputs\apk\debug\app-debug.apk` on your phone (if you previously installed a release-signed stock APK, uninstall it first because debug and release signing keys differ).
+2. Open **PhoneBox** on your phone (no USB cable needed) -> tap **Remote Setup** (or open the overview menu and tap **Remote**).
+3. Toggle **Wireless-only (no USB)** ON.
+4. Tap **Tailscale / Relay Setup** and paste the pairing values from `http://127.0.0.1:8765` (Tailscale IP `100.x.y.z`, port `8766`, TLS fingerprint, and `PHONEBOX_REMOTE_TOKEN`) or enter a 6-character pairing code when on the same Wi-Fi.
+5. *(Optional)* Inside the **Remote** screen:
+   - Scroll to **Phone App Launcher** to search and launch any installed app on your phone.
+   - Tap **Accessibility Service** to enable `PhoneAccessibilityService` in Android Settings (allows tap, swipe, and on-demand screen reading).
+   - Tap **Screen Stream** to grant `MediaProjection` permission and stream compressed JPEG screen frames to the laptop dashboard.
+
+#### 4. Optional Node.js Relay Setup (Fallback if Tailscale is Blocked)
+
+Use this **only** if a restrictive network prevents Tailscale from connecting directly:
+
+1. Deploy the `relay/` folder to a server/PaaS with HTTPS (`wss://`):
+   ```bash
+   cd relay
+   cp .env.example .env   # set RELAY_TOKEN to a strong random secret
+   npm install
+   npm start
+   ```
+2. On your laptop `.env`, set `PHONEBOX_RELAY_URL=wss://your-relay.example.com`, `PHONEBOX_RELAY_ROOM=<your-room-name>`, and match `PHONEBOX_REMOTE_TOKEN` (or `RELAY_TOKEN` for relay upgrade auth).
+3. In the Android app's **Tailscale / Relay Setup** dialog, enter the same **Relay URL** and **Room ID**. Both devices connect outward; no inbound laptop or router ports are opened.
+
+---
+
+### Test Checklist (Verify Local + Long-Distance + Security)
+
+- [ ] **1. Same Wi-Fi wireless test (no USB):** Unplug any USB cable. Turn ON Tailscale or connect both devices to the same Wi-Fi. Open **Remote** on your phone -> status shows **Connected (`Wi-Fi` or `Tailscale`)**. Run `sysinfo` and tap `Vol +` — output appears on the phone and laptop volume changes.
+- [ ] **2. Mobile Data long-distance test:** Turn **OFF** Wi-Fi on your phone so it runs purely on **4G/5G Mobile Data** (with Tailscale ON, or via the `wss://` Relay). Wait 5 seconds -> verify status automatically reconnects and shows **Connected (`Tailscale` or `Relay`)**. Run `hostname` or `apps` -> laptop responds over the internet.
+- [ ] **3. Auto-reconnect test:** Toggle Airplane Mode ON for 5 seconds, then OFF. Verify phone status goes `reconnecting` -> `connected` automatically without restarting either app.
+- [ ] **4. Phone controls test:** Open an app from **Phone App Launcher** on the phone (and trigger an app launch or Accessibility/Screen Stream frame from the **Remote** card at `http://127.0.0.1:8765`).
+- [ ] **5. Security & Confirmation test:**
+  - Sending an invalid token or connecting without Bearer auth is rejected and logged.
+  - Sending `whoami && dir` or `powershell` from the phone command bar is **Denied** (`DENIED_UNSAFE_CHARS` / `DENIED_BLOCKED`).
+  - Sending `shutdown` pops up a 2-step confirmation modal on the phone; tap **Cancel** -> verify laptop stays on and `%LOCALAPPDATA%\PhoneBox\remote-actions.log` records every step.
+- [ ] **6. Laptop AI Access test:**
+  - Tap **View Antigravity & AI Sessions** in **Remote -> Laptop AI Access** -> confirm Antigravity Desktop / active session status returns cleanly.
+  - Set `GEMINI_API_KEY` in `.env` (for Antigravity SDK) or start **Ollama** locally, ask a read-only question, send a follow-up in the same thread, then tap **New Chat** to start fresh; verify edits are denied unless **Allow confirmed file creation/edits** is enabled in `http://127.0.0.1:8765` and confirmed on your phone.
+- [ ] **7. Vacation Mode (Keep-Awake, Screen View & Always-On Task) test:**
+  - Toggle **Vacation Keep-Awake** ON in Settings or your phone's **Remote** screen (or set `PHONEBOX_KEEP_AWAKE=true` in `.env`) while plugged in, then run **Screen Off** -> display sleeps while Tailscale/PhoneBox stays reachable.
+  - Tap **Refresh Screen** in **Live Laptop Screen & Vacation Controls** -> see your unlocked desktop, tap/type text, verify `remote-actions.log` redacts typed characters (`<redacted len=...>`), and verify the Windows `PhoneBoxAgent` Logon scheduled task starts the agent automatically after sign-in (with **RustDesk** / **Chrome Remote Desktop** ready if you ever need to unlock Windows itself after a reboot).
 
 ## Development
 

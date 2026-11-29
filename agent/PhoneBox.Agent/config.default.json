@@ -8,6 +8,8 @@
   "libreHardwareMonitorPort": 8085,
   // Path to adb.exe (null = searched in PATH, the Android SDK and winget locations)
   "adbPath": null,
+  // Wireless & Tailscale HTTPS/WebSocket remote listener (enabled by default; tokens stay private)
+  "lan": { "enabled": true, "port": 8766 },
 
   // Weather location (Open-Meteo, no API key required) and the temperature unit: "celsius" or "fahrenheit"
   "weather": { "city": "Tallinn", "lat": 59.437, "lon": 24.745, "unit": "celsius", "model": "" },
